@@ -210,17 +210,23 @@ describe('credential and data destruction takes a rollback snapshot first', () =
   it('snapshots an admin token before revoking it', async () => {
     adminToken(ids.adminRevoke, 'snap-revoke', 'kg-admin_snapshot_revoke');
     const before = snapshotCount();
+    const previous = CONFIG.tokenLifecycle.allowCrossActorAdmin;
+    CONFIG.tokenLifecycle.allowCrossActorAdmin = true;
 
-    const res = await app.inject({
-      method: 'POST',
-      url: `/api/admin-tokens/${ids.adminRevoke}/revoke`,
-      headers: adminHeaders,
-    });
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/admin-tokens/${ids.adminRevoke}/revoke`,
+        headers: adminHeaders,
+      });
 
-    expect(res.statusCode).toBe(200);
-    expect(AdminTokenRepo.getById(ids.adminRevoke)?.is_active).toBe(0);
-    expect(snapshotCount()).toBe(Math.min(before + 1, 3));
-    expect(snapshotValue(newestSnapshot(), 'admin_tokens', ids.adminRevoke, 'is_active')).toBe(1);
+      expect(res.statusCode).toBe(200);
+      expect(AdminTokenRepo.getById(ids.adminRevoke)?.is_active).toBe(0);
+      expect(snapshotCount()).toBe(Math.min(before + 1, 3));
+      expect(snapshotValue(newestSnapshot(), 'admin_tokens', ids.adminRevoke, 'is_active')).toBe(1);
+    } finally {
+      CONFIG.tokenLifecycle.allowCrossActorAdmin = previous;
+    }
   });
 
   it('snapshots an admin token before rotating it', async () => {

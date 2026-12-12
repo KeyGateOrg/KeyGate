@@ -30,6 +30,37 @@ function toPublicToken(token: AdminTokenRow) {
   };
 }
 
+/**
+ * Cross-actor credential management is a break-glass operation. Rotating, expiring or revoking a
+ * token that did not authenticate this request would let one admin impersonate or lock out another,
+ * so by default only the token's own credential may change it. Returns a refusal reply, or null
+ * when the action is allowed (and logs the break-glass use when it is).
+ */
+function crossActorTokenRefusal(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  target: AdminTokenRow,
+  action: 'rotate' | 'change the expiry of' | 'revoke'
+): FastifyReply | null {
+  if (request.adminTokenId === target.id) return null;
+  const details = {
+    actor: request.adminActor,
+    adminTokenId: request.adminTokenId ?? null,
+    targetActor: target.actor,
+    targetAdminTokenId: target.id,
+  };
+  if (!CONFIG.tokenLifecycle.allowCrossActorAdmin) {
+    request.log.warn(details, `Refused cross-actor admin token ${action}`);
+    return reply.status(403).send({
+      error:
+        `Admins may only ${action} their own token. Set ` +
+        `KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true for break-glass administration of another actor's token.`,
+    });
+  }
+  request.log.warn(details, `Cross-actor admin token ${action}`);
+  return null;
+}
+
 async function listAdminTokens(_request: FastifyRequest, reply: FastifyReply) {
   const blocked = lifecycleDisabled(reply);
   if (blocked) return blocked;
@@ -93,32 +124,8 @@ async function rotateAdminToken(request: FastifyRequest, reply: FastifyReply) {
   // DECISION: rotating a credential is an act that must stay attributable. By default an admin may
   // only rotate the token that authenticated the request; cross-actor rotation needs an explicit
   // break-glass flag and is logged with both token ids.
-  if (request.adminTokenId !== id) {
-    if (!CONFIG.tokenLifecycle.allowCrossActorAdmin) {
-      request.log.warn(
-        {
-          actor: request.adminActor,
-          adminTokenId: request.adminTokenId ?? null,
-          targetActor: existing.actor,
-          targetAdminTokenId: id,
-        },
-        'Refused cross-actor admin token rotation'
-      );
-      return reply.status(403).send({
-        error:
-          'Admins may only rotate their own token. Use POST /api/admin-tokens/self/rotate, or set KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true for break-glass rotation.',
-      });
-    }
-    request.log.warn(
-      {
-        actor: request.adminActor,
-        adminTokenId: request.adminTokenId ?? null,
-        targetActor: existing.actor,
-        targetAdminTokenId: id,
-      },
-      'Cross-actor admin token rotation'
-    );
-  }
+  const refusal = crossActorTokenRefusal(request, reply, existing, 'rotate');
+  if (refusal) return refusal;
 
   // Rotation invalidates the credential in the snapshot row; fail closed if the backup cannot be written.
   snapshotBeforeDestructive(CONFIG.dbPath);
@@ -192,6 +199,12 @@ async function setAdminTokenExpiry(request: FastifyRequest, reply: FastifyReply)
 
   const { id } = request.params as { id: string };
   const body = request.body as ExpiryBody;
+  const existing = AdminTokenRepo.getById(id);
+  if (!existing || !existing.is_active) {
+    return reply.status(404).send({ error: 'Admin token not found or already revoked.' });
+  }
+  const refusal = crossActorTokenRefusal(request, reply, existing, 'change the expiry of');
+  if (refusal) return refusal;
   const expiresAt = expiresAtFromDays(body.expires_in_days);
   const updated = AdminTokenRepo.setExpiry(id, expiresAt);
   if (!updated) {
@@ -209,10 +222,13 @@ async function revokeAdminToken(request: FastifyRequest, reply: FastifyReply) {
   if (blocked) return blocked;
 
   const { id } = request.params as { id: string };
-  if (!AdminTokenRepo.getById(id)) {
+  const existing = AdminTokenRepo.getById(id);
+  if (!existing) {
     return reply.status(404).send({ error: 'Admin token not found.' });
   }
-  if (AdminTokenRepo.getById(id)?.is_active) {
+  const refusal = crossActorTokenRefusal(request, reply, existing, 'revoke');
+  if (refusal) return refusal;
+  if (existing.is_active) {
     // A revoked admin credential cannot be restored through the API.
     snapshotBeforeDestructive(CONFIG.dbPath);
   }

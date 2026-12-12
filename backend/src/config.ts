@@ -268,7 +268,7 @@ export const CONFIG = {
     retentionCount: parsePositiveInt('KEYGATE_BACKUP_RETENTION_COUNT', 7),
     retentionDays: parseNonNegativeInt('KEYGATE_BACKUP_RETENTION_DAYS', 30),
     requiredBeforeMigrate: parseBool('KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE', false),
-    requiredWithinHours: parseNonNegativeInt('KEYGATE_BACKUP_REQUIRED_WITHIN_HOURS', 24),
+    requiredWithinHours: parsePositiveInt('KEYGATE_BACKUP_REQUIRED_WITHIN_HOURS', 24),
     passphrase: process.env.KEYGATE_BACKUP_PASSPHRASE || '',
     alertWebhook: process.env.KEYGATE_BACKUP_ALERT_WEBHOOK || '',
     staleAfterHours: parseNonNegativeInt('KEYGATE_BACKUP_STALE_AFTER_HOURS', 48),

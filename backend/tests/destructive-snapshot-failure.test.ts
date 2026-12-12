@@ -205,15 +205,21 @@ describe('destructive deletes fail closed without a snapshot', () => {
       expires_at: null,
     });
 
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/admin-tokens/fail-closed-admin-revoke/revoke',
-      headers: deleteHeaders,
-    });
+    const previous = CONFIG.tokenLifecycle.allowCrossActorAdmin;
+    CONFIG.tokenLifecycle.allowCrossActorAdmin = true;
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/admin-tokens/fail-closed-admin-revoke/revoke',
+        headers: deleteHeaders,
+      });
 
-    expect(res.statusCode).toBe(500);
-    expect(res.json().error).toMatch(/snapshot/i);
-    expect(AdminTokenRepo.getById('fail-closed-admin-revoke')?.is_active).toBe(1);
+      expect(res.statusCode).toBe(500);
+      expect(res.json().error).toMatch(/snapshot/i);
+      expect(AdminTokenRepo.getById('fail-closed-admin-revoke')?.is_active).toBe(1);
+    } finally {
+      CONFIG.tokenLifecycle.allowCrossActorAdmin = previous;
+    }
   });
 
   it('keeps an admin credential when the pre-rotate snapshot fails', async () => {

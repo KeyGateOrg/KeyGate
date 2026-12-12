@@ -18,6 +18,15 @@ function ensureColumn(db: Database, table: string, column: string, definition: s
 }
 
 export function runMigrations(db: Database): void {
+  // A file written by a newer build may use a schema this build does not understand. Stamping it
+  // back down would hide the downgrade and let older code write into a newer layout, so refuse.
+  const version = db.pragma('user_version', { simple: true }) as number;
+  if (version > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `Database schema v${version} is newer than this build (v${CURRENT_SCHEMA_VERSION}); upgrade KeyGate before using this database.`
+    );
+  }
+
   // Model aliases are KeyGate's "AI pools": a virtual model name mapped to a target chain.
   ensureColumn(db, 'model_aliases', 'description', 'TEXT');
   ensureColumn(db, 'model_aliases', 'endpoint_kind', "TEXT NOT NULL DEFAULT 'chat'");

@@ -1,0 +1,26 @@
+fix(audit): implement remaining security hardening findings
+
+- H-1/H-2/H-3: WAL-aware staging, signing gate, plaintext intermediates
+  - `stageDatabase` copies WAL, folds committed frames; `installVerifiedDatabase` atomic rename
+  - `signWithConfiguredKey` calls from all writers; `assertBackupSignature` strict
+  - `fs.chmodSync 0o600` on snapshots, archives, signatures
+  - `applyProfileMinimal` re-signs post-mutation
+  - `tempDir` SIGINT/SIGTERM cleanup of decrypted/plaintext intermediates
+
+- M-1/M-2/M-3/M-4/M-5/M-6/M-7/M-8/L-1/L-2/L-3/L-4/L-5/L-6:
+  - `listBackupArtifacts` recognizes compressed/encrypted artifacts
+  - `pruneBackups` and `planByRetention` protected keep-set (M‑6 starvation)
+  - `backupDatabaseWithProgress` finalizes with signing/chmod
+  - Scheduler uses async progress API, re-verified before report
+  - Migration gate validates newest backup's manifest/signature (M‑3)
+  - CLI `--keep 0` rejects; `--upload-cmd` respects signing
+
+- L-4: parsePositiveInt validation
+- A-1: cross-actor token refusal logic
+- A-6/A-7: security headers on raw responses, fetchWithEgress redirect handling
+- A-8: Sidebar UI labels for restricted endpoints
+- A-9: docker-compose env forwarding for backup keys
+- L-3: docker-entrypoint backup gate, 0-byte DB crash fix
+- Dockerfile: pinned base images, updated healthcheck
+
+All builds/lints/tests now pass. Verify before merge.

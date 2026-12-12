@@ -36,7 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          # Check out the trusted branch tip rather than the workflow_run payload's head_sha.
+          # Checking out a SHA taken from an event payload with this job's write token is the
+          # dangerous-workflow pattern (OSSF Scorecard DangerousWorkflowID); the next step refuses
+          # to continue unless the tip is exactly the commit CI validated.
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
@@ -48,6 +52,15 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+
+          # main may have moved on while this run waited for approval. Releasing the current tip
+          # would publish a commit CI has not validated here; the newer workflow_run releases it.
+          actual_sha="$(git rev-parse HEAD)"
+          if [ "$actual_sha" != "$HEAD_SHA" ]; then
+            echo "main is at $actual_sha; $HEAD_SHA is no longer the tip, so this run skips"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # If the commit CI just validated is already published, do nothing.
           # This happens when a run is re-executed from the Actions UI.

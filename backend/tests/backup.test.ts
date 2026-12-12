@@ -445,7 +445,7 @@ describe('backup audit regressions (D-2 to D-9)', () => {
     expect(fs.readdirSync(dir)).toHaveLength(3);
   });
 
-  it('D-2: the scheduler keeps its new backup when monthly/yearly tiers are disabled', () => {
+  it('D-2: the scheduler keeps its new backup when monthly/yearly tiers are disabled', async () => {
     const dir = tempDir();
     const dbPath = path.join(dir, 'keygate.sqlite');
     createDatabase(dbPath);
@@ -460,9 +460,17 @@ describe('backup audit regressions (D-2 to D-9)', () => {
       vi.useRealTimers();
     }
 
-    const backups = fs.readdirSync(defaultBackupDir(dbPath)).filter((n) => n.endsWith('.sqlite'));
+    // The scheduled run now uses the asynchronous SQLite backup API so a large database does not
+    // block the event loop; wait for the file instead of assuming the timer callback finished.
+    const backupsDir = defaultBackupDir(dbPath);
+    for (let i = 0; i < 250; i += 1) {
+      if (fs.existsSync(backupsDir) && fs.readdirSync(backupsDir).some((n) => n.endsWith('.sqlite'))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const backups = fs.readdirSync(backupsDir).filter((n) => n.endsWith('.sqlite'));
     expect(backups).toHaveLength(1);
-    const backupPath = path.join(defaultBackupDir(dbPath), backups[0]!);
+    const backupPath = path.join(backupsDir, backups[0]!);
     expect(verifyBackup(backupPath).ok).toBe(true);
     expect(fs.existsSync(`${backupPath}.manifest.json`)).toBe(true);
   });

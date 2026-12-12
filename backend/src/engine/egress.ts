@@ -218,7 +218,8 @@ async function resolveRedirectTarget(location: string, current: URL, response: R
 export async function fetchWithEgress(
   rawUrl: string | URL,
   init: RequestInit = {},
-  policy: EgressPolicyConfig = CONFIG.egress
+  policy: EgressPolicyConfig = CONFIG.egress,
+  options: { followRedirects?: boolean } = {}
 ): Promise<Response> {
   const initial = typeof rawUrl === 'string' ? rawUrl : rawUrl.toString();
   enforceEgress(initial, policy);
@@ -242,6 +243,9 @@ export async function fetchWithEgress(
     });
 
     if (!isRedirectStatus(response.status)) return response;
+    // Passthrough relays a provider 3xx to the caller instead of following it; the initial target
+    // is still validated by the policy above.
+    if (options.followRedirects === false) return response;
 
     const location = response.headers.get('location');
     if (!location) return response;

@@ -238,12 +238,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <a href="/healthz" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-indigo-300">
                   /healthz
                 </a>
-                <a href="/metrics" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-indigo-300">
-                  /metrics
-                </a>
-                <a href="/v1/models" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-indigo-300">
-                  /v1/models
-                </a>
+                {/* These endpoints require an admin bearer token / gateway key, so a plain browser
+                    link only ever shows 401. Keep them as labels instead of broken navigation. */}
+                <span title="Requires the admin bearer token" className="cursor-help">/metrics</span>
+                <span title="Requires a gateway key" className="cursor-help">/v1/models</span>
               </>
             )}
           </div>
