@@ -101,7 +101,10 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   const passphrase = process.env.KEYGATE_BACKUP_PASSPHRASE;
   // KG2 archives use the dedicated key; only KG1 archives need the passphrase.
   const format = encryptedBackupFormat(file);
-  if (opts.decrypt && format !== 'KG2' && !passphrase) {
+  if (opts.decrypt && format === null) {
+    throw new Error('Not a KeyGate encrypted backup (expected KG1 or KG2)');
+  }
+  if (opts.decrypt && format === 'KG1' && !passphrase) {
     console.error('KEYGATE_BACKUP_PASSPHRASE required to decrypt this KG1 archive');
     process.exit(2);
   }
@@ -119,8 +122,11 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   const original = archiveStem.endsWith('.br') || archiveStem.endsWith('.gz')
     ? archiveStem.slice(0, -3)
     : archiveStem;
-  const sidecar = `${original}.manifest.json`;
-  if (fs.existsSync(sidecar)) fs.copyFileSync(sidecar, `${out}.manifest.json`);
+  // Prefer the sidecar shipped beside the archive. The original uncompressed snapshot may have
+  // been deleted or stored elsewhere after an offsite upload.
+  const sidecars = [`${file}.manifest.json`, `${original}.manifest.json`];
+  const sidecar = sidecars.find((candidate) => fs.existsSync(candidate));
+  if (sidecar) fs.copyFileSync(sidecar, `${out}.manifest.json`);
   return out;
 }
 
@@ -162,13 +168,23 @@ try {
         finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
       }
     }
+    const sourceManifest = `${file}.manifest.json`;
+    if (!fs.existsSync(sourceManifest)) {
+      throw new Error(`Backup manifest missing after snapshot: ${sourceManifest}`);
+    }
+    if (finalFile !== file) {
+      fs.copyFileSync(sourceManifest, `${finalFile}.manifest.json`);
+    }
     if (uploadCmd) {
       const tokens = uploadCmd.split(/\s+/).filter(Boolean);
-      const argv = uploadCmd.includes('{}')
-        ? tokens.map((t) => (t === '{}' ? finalFile : t))
-        : [...tokens, finalFile];
-      if (argv.length === 0) throw new Error('Empty --upload-cmd');
-      execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
+      if (tokens.length === 0) throw new Error('Empty --upload-cmd');
+      const files = [finalFile, `${finalFile}.manifest.json`];
+      for (const uploadFile of files) {
+        const argv = uploadCmd.includes('{}')
+          ? tokens.map((t) => (t === '{}' ? uploadFile : t))
+          : [...tokens, uploadFile];
+        execFileSync(argv[0]!, argv.slice(1), { stdio: 'inherit' });
+      }
     }
     recordBackupSuccess(dbPath, finalFile);
     appendBackupJournal(dbPath, {
