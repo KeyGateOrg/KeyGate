@@ -10,6 +10,7 @@ import path from 'path';
 import fs from 'fs';
 
 import { CONFIG } from './config.js';
+import { applySecurityHeaders } from './security-headers.js';
 import {
   authenticateAdmin,
   authenticateGatewayKey,
@@ -49,32 +50,10 @@ export async function buildServer() {
 
   // DECISION: Security headers are set centrally instead of pulling in helmet. The console is a
   // same-origin SPA with no third-party scripts, so a tight CSP is compatible and removes a whole
-  // class of XSS impact even if a rendering bug slips through.
-  const CSP = [
-    "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
-    "font-src 'self' data:",
-    "connect-src 'self'",
-    "object-src 'none'",
-    "base-uri 'none'",
-    "frame-ancestors 'none'",
-    "form-action 'self'",
-  ].join('; ');
-
+  // class of XSS impact even if a rendering bug slips through. The definitions live in a shared
+  // module because the streaming passthrough writes to the raw response and cannot use onSend.
   fastify.addHook('onSend', async (request, reply, payload) => {
-    reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('X-Frame-Options', 'DENY');
-    reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-    reply.header('Cross-Origin-Opener-Policy', 'same-origin');
-    reply.header('Cross-Origin-Resource-Policy', 'same-origin');
-    reply.header('Content-Security-Policy', CSP);
-    // HSTS is only meaningful (and only safe) on a TLS connection.
-    if (CONFIG.enableHsts && request.protocol === 'https') {
-      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
+    applySecurityHeaders(reply, CONFIG.enableHsts && request.protocol === 'https');
     return payload;
   });
 

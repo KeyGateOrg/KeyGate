@@ -276,6 +276,10 @@ node dist/backup-cli.js clone <src-db> <dest-db>
 node dist/backup-cli.js check-keys
 ```
 
+Compressed and encrypted snapshots keep a sidecar at `<archive>.manifest.json`. With
+`--upload-cmd`, the command runs once for the archive and once for that sidecar, so an offsite-only
+copy can still be checksum- and compatibility-checked during restore.
+
 ### Scheduled backup operations
 
 - The scheduler persists its state in `<db dir>/backup-state.json` (last attempt/success, next run,

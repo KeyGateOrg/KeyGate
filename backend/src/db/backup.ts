@@ -8,6 +8,8 @@ import { assertBackupManifest, verifyBackupManifest, writeBackupManifest, type M
 
 /** How many pre-migration snapshots to keep next to the database. */
 export const PRE_MIGRATION_SNAPSHOT_LIMIT = 3;
+/** How many pre-restore safety snapshots to keep next to the database. */
+export const PRE_RESTORE_SNAPSHOT_LIMIT = 3;
 
 /** Tables every KeyGate backup must contain for a restore to be useful. */
 const REQUIRED_TABLES = [
@@ -47,6 +49,67 @@ export function backupBaseName(dbPath: string): string {
 }
 
 /**
+ * Every on-disk shape a scheduled/CLI backup can take: plain, compressed (`.gz`/`.br`) and/or
+ * encrypted (`.enc`). Sidecars (`.manifest.json`, `.sig`) deliberately do not match.
+ */
+const BACKUP_ARTIFACT_SUFFIX = /\.sqlite(?:\.(?:gz|br))?(?:\.enc)?$/;
+
+function isBackupArtifactName(name: string, baseName: string): boolean {
+  return name.startsWith(`${baseName}.backup-`) && BACKUP_ARTIFACT_SUFFIX.test(name);
+}
+
+function listBackupArtifacts(dir: string, baseName: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => isBackupArtifactName(name, baseName));
+}
+
+/**
+ * Signs a freshly written file when the deployment configured a signing key. Every writer calls
+ * this, so enabling `KEYGATE_BACKUP_SIGNING_KEY`/`..._PRIVATE_KEY` never leaves automatic backups
+ * unsigned while the restore gate demands a signature.
+ */
+export function signWithConfiguredKey(file: string): boolean {
+  const hmacKey = process.env.KEYGATE_BACKUP_SIGNING_KEY;
+  if (hmacKey) {
+    signBackup(file, hmacKey);
+    return true;
+  }
+  const privateKey = process.env.KEYGATE_BACKUP_SIGNING_PRIVATE_KEY;
+  if (privateKey) {
+    signBackupEd25519(file, privateKey.replace(/\\n/g, '\n'));
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Copies a database and its write-ahead log to a staging path, then folds the WAL into the staged
+ * main file. `verifyBackup` sees committed WAL frames, so the install path must preserve them
+ * instead of copying only the main file and silently restoring an older state.
+ */
+function stageDatabase(source: string, staged: string): void {
+  fs.copyFileSync(source, staged);
+  const wal = `${source}-wal`;
+  if (fs.existsSync(wal) && fs.statSync(wal).size > 0) {
+    // The `-shm` file is a shared-memory index; SQLite rebuilds it, and copying a stale one would
+    // make the recovery read the wrong page map.
+    fs.copyFileSync(wal, `${staged}-wal`);
+  }
+  const db = new Database(staged);
+  try {
+    db.pragma('busy_timeout = 5000');
+    // TRUNCATE checkpoints every committed frame into the main file and empties the WAL.
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } finally {
+    db.close();
+  }
+  for (const suffix of ['-wal', '-shm']) {
+    fs.rmSync(`${staged}${suffix}`, { force: true });
+  }
+  fs.chmodSync(staged, 0o600);
+}
+
+/**
  * Writes a consistent copy of an open database with `VACUUM INTO`. Safe while the gateway is
  * running: SQLite produces a transactionally consistent file, unlike copying the database,
  * `-wal` and `-shm` files by hand.
@@ -57,7 +120,11 @@ export function createSnapshot(db: Database.Database, destination: string): stri
     throw new Error(`Refusing to overwrite an existing snapshot: ${destination}`);
   }
   db.prepare('VACUUM INTO ?').run(destination);
+  // The snapshot holds encrypted provider keys, gateway-key hashes and chat history. Create it
+  // owner-only like every other secret-bearing file instead of inheriting the process umask.
+  fs.chmodSync(destination, 0o600);
   writeBackupManifest(destination);
+  signWithConfiguredKey(destination);
   return destination;
 }
 
@@ -150,27 +217,17 @@ function fsyncDir(dir: string): void {
 }
 
 /**
- * Installs an already-copied staging file at `targetPath` without ever exposing a partially
- * written database: the copy is fsynced and re-verified first, then swapped in with a
- * same-directory rename. If the swap fails the displaced database is put back.
+ * Installs an already-staged database at `targetPath` without ever exposing a partially written
+ * database: the copy is fsynced and re-verified first, then swapped in with one same-directory
+ * rename. The staged file is self-contained (any WAL frames were folded in by `stageDatabase`),
+ * and `rename(2)`/`MoveFileEx` replaces the target atomically, so there is no window in which the
+ * live path is absent.
  */
 function installVerifiedDatabase(staged: string, targetPath: string): void {
   fsyncFile(staged);
   assertValidBackup(staged);
-
-  if (fs.existsSync(targetPath)) {
-    const displaced = `${targetPath}.replaced-${crypto.randomBytes(8).toString('hex')}`;
-    fs.renameSync(targetPath, displaced);
-    try {
-      fs.renameSync(staged, targetPath);
-    } catch (err) {
-      fs.renameSync(displaced, targetPath);
-      throw err;
-    }
-    fs.rmSync(displaced, { force: true });
-  } else {
-    fs.renameSync(staged, targetPath);
-  }
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.renameSync(staged, targetPath);
   fsyncDir(path.dirname(targetPath));
 
   // A `-wal`/`-shm` pair from the replaced database must not be paired with the new file.
@@ -182,9 +239,9 @@ function installVerifiedDatabase(staged: string, targetPath: string): void {
 
 /**
  * Restores a verified snapshot over `targetPath`. The current database is snapshotted first, the
- * new file is staged and re-verified, and only then swapped in with an atomic rename (with
- * rollback), so a failed or interrupted restore leaves the previous database in place. Stale
- * `-wal`/`-shm` files are removed. Stop the gateway (or the container) before calling this.
+ * new file is staged (including any committed WAL frames) and re-verified, and only then swapped
+ * in atomically, so a failed or interrupted restore leaves the previous database in place. Stop
+ * the gateway (or the container) before calling this.
  */
 export interface RestoreOptions {
   /** Restore even when the sidecar is corrupt or incompatible (operator override). */
@@ -204,36 +261,57 @@ export function restoreDatabase(source: string, targetPath: string, options: Res
     } finally {
       current.close();
     }
+    prunePreRestoreSnapshots(targetPath);
   }
 
   const staged = `${targetPath}.restore-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
   try {
-    fs.copyFileSync(source, staged);
+    stageDatabase(source, staged);
     installVerifiedDatabase(staged, targetPath);
   } finally {
-    if (fs.existsSync(staged)) fs.rmSync(staged, { force: true });
+    for (const suffix of ['', '-wal', '-shm']) {
+      if (fs.existsSync(`${staged}${suffix}`)) fs.rmSync(`${staged}${suffix}`, { force: true });
+    }
   }
   return { restoredFrom: source, safetySnapshot };
 }
 
-export function listPreMigrationSnapshots(dbPath: string): string[] {
+function listSnapshots(dbPath: string, reason: 'pre-migrate' | 'pre-restore'): string[] {
   const dir = path.dirname(dbPath);
   const base = path.basename(dbPath, path.extname(dbPath));
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir)
-    .filter((name) => name.startsWith(`${base}.pre-migrate-`) && name.endsWith('.sqlite'))
+    .filter((name) => name.startsWith(`${base}.${reason}-`) && name.endsWith('.sqlite'))
     .sort();
 }
 
-/** Keeps only the newest `keep` pre-migration snapshots; returns the files removed. */
-export function prunePreMigrationSnapshots(dbPath: string, keep = PRE_MIGRATION_SNAPSHOT_LIMIT): string[] {
-  const snapshots = listPreMigrationSnapshots(dbPath);
-  const stale = snapshots.slice(0, Math.max(0, snapshots.length - keep));
+export function listPreMigrationSnapshots(dbPath: string): string[] {
+  return listSnapshots(dbPath, 'pre-migrate');
+}
+
+/** Keeps only the newest `keep` snapshots of one kind; returns the files removed. */
+function pruneSnapshots(dbPath: string, reason: 'pre-migrate' | 'pre-restore', keep: number): string[] {
+  const snapshots = listSnapshots(dbPath, reason);
+  const stale = snapshots.slice(0, Math.max(0, snapshots.length - Math.max(0, keep)));
   for (const name of stale) {
     fs.rmSync(path.join(path.dirname(dbPath), name), { force: true });
   }
   return stale;
+}
+
+/** Keeps only the newest `keep` pre-migration snapshots; returns the files removed. */
+export function prunePreMigrationSnapshots(dbPath: string, keep = PRE_MIGRATION_SNAPSHOT_LIMIT): string[] {
+  return pruneSnapshots(dbPath, 'pre-migrate', keep);
+}
+
+export function listPreRestoreSnapshots(dbPath: string): string[] {
+  return listSnapshots(dbPath, 'pre-restore');
+}
+
+/** Keeps only the newest `keep` pre-restore safety snapshots; returns the files removed. */
+export function prunePreRestoreSnapshots(dbPath: string, keep = PRE_RESTORE_SNAPSHOT_LIMIT): string[] {
+  return pruneSnapshots(dbPath, 'pre-restore', keep);
 }
 
 /** Takes the pre-migration snapshot and prunes older ones. Call before applying schema changes. */
@@ -286,6 +364,9 @@ export function newestPreMigrationSnapshot(dbPath: string): string | null {
 export function rollbackDatabase(dbPath: string, options: RestoreOptions = {}): RestoreResult {
   const snap = newestPreMigrationSnapshot(dbPath);
   if (!snap) throw new Error('No pre-migration snapshot found to roll back to.');
+  // The restore itself validates the manifest; rollback must also enforce the signature gate so a
+  // local pre-migration snapshot cannot be swapped in when signing is configured.
+  assertConfiguredSignature(snap);
   return restoreDatabase(snap, dbPath, options);
 }
 
@@ -338,7 +419,6 @@ export function blueGreenRestore(source: string, targetPath: string, options: Re
   assertBackupManifest(source, { allowMismatch: options.allowManifestMismatch });
   assertValidBackup(source);
   const tmp = `${targetPath}.restored-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
-  fs.copyFileSync(source, tmp);
   let safetySnapshot: string | null = null;
   if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
     const current = new Database(targetPath, { fileMustExist: true });
@@ -348,12 +428,16 @@ export function blueGreenRestore(source: string, targetPath: string, options: Re
     } finally {
       current.close();
     }
+    prunePreRestoreSnapshots(targetPath);
   }
   try {
-    // Re-verifies the staged copy, fsyncs it and swaps it in with rollback.
+    // Stage the WAL-aware copy, re-verify it, fsync it and swap it in atomically.
+    stageDatabase(source, tmp);
     installVerifiedDatabase(tmp, targetPath);
   } finally {
-    if (fs.existsSync(tmp)) try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    for (const suffix of ['', '-wal', '-shm']) {
+      if (fs.existsSync(`${tmp}${suffix}`)) try { fs.rmSync(`${tmp}${suffix}`, { force: true }); } catch { /* ignore */ }
+    }
   }
   return { restoredFrom: source, safetySnapshot };
 }
@@ -381,7 +465,7 @@ export function deepVerify(file: string): BackupVerification & { foreignKeyError
 export function compressFile(src: string, dest?: string): string {
   const out = dest ?? `${src}.gz`;
   const data = fs.readFileSync(src);
-  fs.writeFileSync(out, zlib.gzipSync(data, { level: 9 }));
+  fs.writeFileSync(out, zlib.gzipSync(data, { level: 9 }), { mode: 0o600 });
   return out;
 }
 
@@ -431,6 +515,8 @@ export function applyProfileMinimal(snapshotPath: string): void {
     db.close();
   }
   writeBackupManifest(snapshotPath);
+  // The snapshot was signed before the mutation; re-sign so the restore gate still accepts it.
+  signWithConfiguredKey(snapshotPath);
 }
 
 export async function backupDatabaseWithProgress(
@@ -459,7 +545,9 @@ export async function backupDatabaseWithProgress(
   // The progress API can finish with a file that failed mid-write, so verify like every other
   // backup path before the caller reports success.
   assertValidBackup(destination);
+  fs.chmodSync(destination, 0o600);
   writeBackupManifest(destination);
+  signWithConfiguredKey(destination);
   return destination;
 }
 
@@ -486,22 +574,24 @@ export function planPruneBackups(
   dir: string,
   baseName: string,
   keepCount: number,
-  keepDays: number
+  keepDays: number,
+  /** Names kept by another policy (GFS tiers) that this plan must not delete. */
+  protectedNames: ReadonlySet<string> = new Set()
 ): PrunePlanEntry[] {
   if (!fs.existsSync(dir)) return [];
   const now = Date.now();
   const maxAgeMs = keepDays > 0 ? keepDays * 24 * 60 * 60 * 1000 : Infinity;
-  const entries: PrunePlanEntry[] = fs.readdirSync(dir)
-    .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
+  const entries: PrunePlanEntry[] = listBackupArtifacts(dir, baseName)
     .map((name) => ({ name, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs, keep: true, reason: 'keep' }))
     .sort((a, b) => a.mtimeMs - b.mtimeMs);
   for (const entry of entries) {
+    if (protectedNames.has(entry.name)) continue;
     if (now - entry.mtimeMs > maxAgeMs) {
       entry.keep = false;
       entry.reason = 'expired';
     }
   }
-  const remaining = entries.filter((entry) => entry.keep);
+  const remaining = entries.filter((entry) => entry.keep && !protectedNames.has(entry.name));
   const excess = Math.max(0, remaining.length - keepCount);
   for (let i = 0; i < excess; i += 1) {
     remaining[i]!.keep = false;
@@ -510,9 +600,15 @@ export function planPruneBackups(
   return entries;
 }
 
-export function pruneBackups(dir: string, baseName: string, keepCount: number, keepDays: number): string[] {
+export function pruneBackups(
+  dir: string,
+  baseName: string,
+  keepCount: number,
+  keepDays: number,
+  protectedNames: ReadonlySet<string> = new Set()
+): string[] {
   const removed: string[] = [];
-  for (const entry of planPruneBackups(dir, baseName, keepCount, keepDays)) {
+  for (const entry of planPruneBackups(dir, baseName, keepCount, keepDays, protectedNames)) {
     if (entry.keep) continue;
     removeBackupWithSidecars(dir, entry.name);
     removed.push(entry.name);
@@ -546,8 +642,7 @@ export function planByRetention(
   // Without this guard an all-zero configuration would delete the backup that was just written.
   if (keepDaily <= 0 && keepWeekly <= 0 && keepMonthly <= 0 && keepYearly <= 0) return [];
   if (!fs.existsSync(dir)) return [];
-  const entries: PrunePlanEntry[] = fs.readdirSync(dir)
-    .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
+  const entries: PrunePlanEntry[] = listBackupArtifacts(dir, baseName)
     .map((name) => ({ name, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs, keep: false, reason: 'excess' }))
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
   const dailySlots = new Set<string>();
@@ -677,6 +772,7 @@ export function anonymizeBackup(src: string, dest: string): string {
   }
   fs.chmodSync(dest, 0o600);
   writeBackupManifest(dest);
+  signWithConfiguredKey(dest);
   return dest;
 }
 
@@ -687,8 +783,18 @@ export function appendBackupJournal(dbPath: string, entry: Record<string, unknow
   fs.appendFileSync(path.join(dir, BACKUP_JOURNAL_NAME), line);
 }
 
-export function lastBackupInfo(dir: string, baseName = 'keygate'): { path: string | null; ageMs: number | null } {
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite')).sort() : [];
+/**
+ * Newest backup artifact in `dir`, optionally restricted to plain `.sqlite` snapshots (the only
+ * shape that can be integrity-checked without decrypting/decompressing).
+ */
+export function lastBackupInfo(
+  dir: string,
+  baseName = 'keygate',
+  options: { plainOnly?: boolean } = {}
+): { path: string | null; ageMs: number | null } {
+  const files = listBackupArtifacts(dir, baseName)
+    .filter((name) => !options.plainOnly || name.endsWith('.sqlite'))
+    .sort();
   if (files.length === 0) return { path: null, ageMs: null };
   const name = files[files.length - 1]!;
   const full = path.join(dir, name);
@@ -698,7 +804,13 @@ export function lastBackupInfo(dir: string, baseName = 'keygate'): { path: strin
 
 export function cloneDatabase(srcPath: string, destPath: string): string {
   const tmp = backupDatabase(srcPath, path.dirname(destPath));
-  restoreDatabase(tmp, destPath);
+  try {
+    restoreDatabase(tmp, destPath);
+  } finally {
+    // The intermediate snapshot (and its sidecars) is scratch space; leaving it behind made every
+    // clone add a full-size backup to the destination directory.
+    removeBackupWithSidecars(path.dirname(tmp), path.basename(tmp));
+  }
   return destPath;
 }
 
@@ -826,8 +938,7 @@ export function backupDirStats(dir: string, baseName = 'keygate'): BackupDirStat
   let newestPath: string | null = null;
   let newestMtime = -1;
   let newestSize: number | null = null;
-  for (const name of fs.readdirSync(dir)) {
-    if (!name.startsWith(`${baseName}.backup-`) || !name.endsWith('.sqlite')) continue;
+  for (const name of listBackupArtifacts(dir, baseName)) {
     const full = path.join(dir, name);
     let st: fs.Stats;
     try { st = fs.statSync(full); } catch { continue; }
@@ -887,8 +998,35 @@ export function verifyRecentBackups(dir: string, baseName: string, count: number
 
 const IMMUTABLE_INDEX_NAME = '.immutable-index.jsonl';
 
+/** Streaming digest so verification of a multi-GB snapshot does not buffer it in memory. */
 function fileSha256(file: string): string {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  const buffer = Buffer.allocUnsafe(1 << 20);
+  try {
+    let read: number;
+    while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function hmacFileSha256(file: string, key: string): string {
+  const hmac = crypto.createHmac('sha256', key);
+  const fd = fs.openSync(file, 'r');
+  const buffer = Buffer.allocUnsafe(1 << 20);
+  try {
+    let read: number;
+    while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hmac.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hmac.digest('hex');
 }
 
 /**
@@ -1140,8 +1278,18 @@ async function runScheduledBackup(config: BackupSchedulerConfig): Promise<void> 
   const previousSize = lastBackupSize(dir, base);
 
   try {
-    const file = backupDatabase(dbPath, dir);
-    pruneBackups(dir, base, config.keepCount, config.keepDays);
+    // Use the asynchronous SQLite backup API instead of `VACUUM INTO`: it yields to the event
+    // loop between pages, so a scheduled backup of a large database does not stall requests.
+    const destination = path.join(dir, path.basename(snapshotPath(dbPath, 'backup')));
+    const file = await backupDatabaseWithProgress(dbPath, destination);
+    // Compute the GFS keep-set first and protect it from the count/age pass. Otherwise a small
+    // `retentionCount` deletes the older monthly/yearly backups before retention ever sees them.
+    const gfsKeep = new Set(
+      planByRetention(dir, base, config.keepDaily, config.keepWeekly, config.keepMonthly, config.keepYearly)
+        .filter((entry) => entry.keep)
+        .map((entry) => entry.name)
+    );
+    pruneBackups(dir, base, config.keepCount, config.keepDays, gfsKeep);
     pruneByRetention(dir, base, config.keepDaily, config.keepWeekly, config.keepMonthly, config.keepYearly);
     const immutable = options.immutableDir ? copyBackupImmutable(file, options.immutableDir) : null;
     if (options.immutableDir) {
@@ -1270,7 +1418,7 @@ export function getLastScheduledBackup(): { at: string; path: string | null; err
 export function compressFileBrotli(src: string, dest?: string): string {
   const out = dest ?? `${src}.br`;
   const data = fs.readFileSync(src);
-  fs.writeFileSync(out, zlib.brotliCompressSync(data));
+  fs.writeFileSync(out, zlib.brotliCompressSync(data), { mode: 0o600 });
   return out;
 }
 
@@ -1335,14 +1483,15 @@ export async function onlineBackupDatabase(dbPath: string, dest: string): Promis
     db.close();
   }
   assertValidBackup(dest);
+  fs.chmodSync(dest, 0o600);
   writeBackupManifest(dest);
+  signWithConfiguredKey(dest);
   return dest;
 }
 
 export function signBackup(file: string, key: string): string {
-  const data = fs.readFileSync(file);
-  const hmac = crypto.createHmac('sha256', key).update(data).digest('hex');
-  fs.writeFileSync(`${file}.sig`, hmac);
+  const hmac = hmacFileSha256(file, key);
+  fs.writeFileSync(`${file}.sig`, hmac, { mode: 0o600 });
   return `${file}.sig`;
 }
 
@@ -1446,8 +1595,7 @@ export function verifyBackupSignature(file: string, key: string): boolean {
   // timingSafeEqual throws on differing lengths, so validate the shape first instead of letting
   // a corrupted or truncated signature file turn into an unhandled RangeError.
   if (!/^[0-9a-f]{64}$/i.test(expected)) return false;
-  const data = fs.readFileSync(file);
-  const actual = crypto.createHmac('sha256', key).update(data).digest('hex');
+  const actual = hmacFileSha256(file, key);
   return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'));
 }
 
@@ -1473,12 +1621,39 @@ export function assertBackupSignature(
     }
     return;
   }
-  if (!key) return;
+  // A configured public key is an attestation gate on its own: an archive without a `.sig`, or
+  // with an HMAC signature this host cannot verify, must not be accepted as unsigned.
+  if (publicKey && !sigText) {
+    throw new Error(
+      `Backup signature is missing for ${path.basename(file)} (KEYGATE_BACKUP_SIGNING_PUBLIC_KEY is set)`
+    );
+  }
+  if (!key) {
+    if (publicKey) {
+      throw new Error(
+        `Backup signature for ${path.basename(file)} is not Ed25519 and cannot be verified ` +
+          '(KEYGATE_BACKUP_SIGNING_PUBLIC_KEY is set)'
+      );
+    }
+    return;
+  }
   if (!verifyBackupSignature(file, key)) {
     throw new Error(
       `Backup signature is missing or invalid for ${path.basename(file)} (KEYGATE_BACKUP_SIGNING_KEY is set)`
     );
   }
+}
+
+/**
+ * Verifies a locally produced snapshot (pre-migration/pre-restore/rollback) against the signing
+ * material in the environment. No-op when signing is not configured, so existing deployments keep
+ * working; once a key is set a missing or invalid `.sig` is fatal.
+ */
+export function assertConfiguredSignature(file: string): void {
+  const hmacKey = process.env.KEYGATE_BACKUP_SIGNING_KEY;
+  const publicKey = process.env.KEYGATE_BACKUP_SIGNING_PUBLIC_KEY?.replace(/\\n/g, '\n');
+  if (!hmacKey && !publicKey) return;
+  assertBackupSignature(file, hmacKey, publicKey);
 }
 
 export function snapshotBeforeDestructive(dbPath: string): string {

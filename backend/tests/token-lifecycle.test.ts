@@ -117,12 +117,18 @@ describe('token lifecycle enabled', () => {
     expect(created.statusCode).toBe(200);
     const { id, token } = created.json() as { id: string; token: string };
 
-    const revoked = await app.inject({
-      method: 'POST',
-      url: `/api/admin-tokens/${id}/revoke`,
-      headers: adminHeaders,
-    });
-    expect(revoked.statusCode).toBe(200);
+    const previous = CONFIG.tokenLifecycle.allowCrossActorAdmin;
+    CONFIG.tokenLifecycle.allowCrossActorAdmin = true;
+    try {
+      const revoked = await app.inject({
+        method: 'POST',
+        url: `/api/admin-tokens/${id}/revoke`,
+        headers: adminHeaders,
+      });
+      expect(revoked.statusCode).toBe(200);
+    } finally {
+      CONFIG.tokenLifecycle.allowCrossActorAdmin = previous;
+    }
 
     const res = await app.inject({
       method: 'GET',
@@ -130,6 +136,34 @@ describe('token lifecycle enabled', () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.statusCode).toBe(401);
+  });
+
+  it('refuses cross-actor revoke and expiry by default', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin-tokens',
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      payload: { actor: 'ops2' },
+    });
+    expect(created.statusCode).toBe(200);
+    const { id } = created.json() as { id: string };
+
+    const revoke = await app.inject({
+      method: 'POST',
+      url: `/api/admin-tokens/${id}/revoke`,
+      headers: adminHeaders,
+    });
+    expect(revoke.statusCode).toBe(403);
+
+    const expire = await app.inject({
+      method: 'POST',
+      url: `/api/admin-tokens/${id}/expiry`,
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      payload: { expires_in_days: 1 },
+    });
+    expect(expire.statusCode).toBe(403);
+
+    expect(AdminTokenRepo.getById(id)?.is_active).toBe(1);
   });
 
   it('rotates a gateway key, invalidating the previous bearer token', async () => {

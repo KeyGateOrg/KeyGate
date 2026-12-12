@@ -5,7 +5,8 @@ import path from 'path';
 import { CONFIG } from '../config.js';
 import { CURRENT_KEY_VERSION } from '../crypto.js';
 import { SCHEMA_SQL } from './schema.js';
-import { backupBaseName, defaultBackupDir, lastBackupInfo, snapshotBeforeMigration } from './backup.js';
+import { assertValidBackup, backupBaseName, defaultBackupDir, lastBackupInfo, snapshotBeforeMigration } from './backup.js';
+import { verifyBackupManifest } from './manifest.js';
 import { CURRENT_SCHEMA_VERSION, runMigrations } from './migrations.js';
 import type { 
   ApiKeyRecord, 
@@ -55,13 +56,29 @@ export function getDb(): Database.Database {
   dbInstance.pragma('busy_timeout = 5000');
   const schemaVersion = dbInstance.pragma('user_version', { simple: true }) as number;
   if (existed && schemaVersion < CURRENT_SCHEMA_VERSION && CONFIG.backup.requiredBeforeMigrate) {
-    const info = lastBackupInfo(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath));
+    const info = lastBackupInfo(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath), {
+      // Only plain snapshots can be integrity-checked here without decrypting/decompressing.
+      plainOnly: true,
+    });
     const maxAgeMs = CONFIG.backup.requiredWithinHours * 60 * 60 * 1000;
     if (info.ageMs === null || info.ageMs > maxAgeMs) {
       dbInstance.close();
       dbInstance = null;
       throw new Error(
         `[Backup] Refusing to migrate: no backup newer than ${CONFIG.backup.requiredWithinHours}h found (last: ${info.path ?? 'none'}).`
+      );
+    }
+    // Filename freshness alone is not evidence that the file is a usable database; a truncated or
+    // half-written snapshot must not satisfy the gate.
+    try {
+      assertValidBackup(info.path!);
+      const manifest = verifyBackupManifest(info.path!);
+      if (!manifest.ok) throw new Error(manifest.issues.join('; '));
+    } catch (err) {
+      dbInstance.close();
+      dbInstance = null;
+      throw new Error(
+        `[Backup] Refusing to migrate: the newest backup (${info.path}) is not usable (${err instanceof Error ? err.message : String(err)}).`
       );
     }
   }

@@ -39,6 +39,7 @@ import {
   defaultBackupDir,
   backupBaseName,
   recordBackupSuccess,
+  signWithConfiguredKey,
 } from './db/backup.js';
 import { verifyBackupManifest } from './db/manifest.js';
 
@@ -62,11 +63,19 @@ function pem(value: string): string {
 
 // Plaintext intermediates from --decrypt/--decompress live only for the duration of the process.
 const tempDirs: string[] = [];
-process.on('exit', () => {
-  for (const dir of tempDirs) {
+function cleanupTempDirs(): void {
+  for (const dir of tempDirs.splice(0)) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
   }
-});
+}
+process.on('exit', cleanupTempDirs);
+// An interrupt must not leave decrypted snapshots on disk behind it.
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+  process.once(signal, () => {
+    cleanupTempDirs();
+    process.exit(code);
+  });
+}
 
 function usage(): never {
   console.error(`Usage:
@@ -101,7 +110,10 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   const passphrase = process.env.KEYGATE_BACKUP_PASSPHRASE;
   // KG2 archives use the dedicated key; only KG1 archives need the passphrase.
   const format = encryptedBackupFormat(file);
-  if (opts.decrypt && format !== 'KG2' && !passphrase) {
+  if (opts.decrypt && format === null) {
+    throw new Error('Not a KeyGate encrypted backup (expected KG1 or KG2)');
+  }
+  if (opts.decrypt && format === 'KG1' && !passphrase) {
     console.error('KEYGATE_BACKUP_PASSPHRASE required to decrypt this KG1 archive');
     process.exit(2);
   }
@@ -119,8 +131,11 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   const original = archiveStem.endsWith('.br') || archiveStem.endsWith('.gz')
     ? archiveStem.slice(0, -3)
     : archiveStem;
-  const sidecar = `${original}.manifest.json`;
-  if (fs.existsSync(sidecar)) fs.copyFileSync(sidecar, `${out}.manifest.json`);
+  // Prefer the sidecar shipped beside the archive. The original uncompressed snapshot may have
+  // been deleted or stored elsewhere after an offsite upload.
+  const sidecars = [`${file}.manifest.json`, `${original}.manifest.json`];
+  const sidecar = sidecars.find((candidate) => fs.existsSync(candidate));
+  if (sidecar) fs.copyFileSync(sidecar, `${out}.manifest.json`);
   return out;
 }
 
@@ -147,8 +162,9 @@ try {
     }
     if (profile === 'minimal') applyProfileMinimal(file);
     let finalFile = file;
-    if (compress) { const { compressFile } = await import('./db/backup.js'); finalFile = compressFile(finalFile); }
-    if (hasFlag(rest, '--brotli')) { const { compressFileBrotli } = await import('./db/backup.js'); finalFile = compressFileBrotli(finalFile); }
+    const created: string[] = [];
+    if (compress) { const { compressFile } = await import('./db/backup.js'); finalFile = compressFile(finalFile); created.push(finalFile); }
+    if (hasFlag(rest, '--brotli')) { const { compressFileBrotli } = await import('./db/backup.js'); finalFile = compressFileBrotli(finalFile); created.push(finalFile); }
     if (encrypt) {
       const { encryptFile } = await import('./db/backup.js');
       if (encryptionKey) {
@@ -161,14 +177,40 @@ try {
         }
         finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
       }
+      created.push(finalFile);
+    }
+    const sourceManifest = `${file}.manifest.json`;
+    if (!fs.existsSync(sourceManifest)) {
+      throw new Error(`Backup manifest missing after snapshot: ${sourceManifest}`);
+    }
+    if (finalFile !== file) {
+      fs.copyFileSync(sourceManifest, `${finalFile}.manifest.json`);
+      // The signature attests to the bytes that are actually stored, so sign the packaged archive
+      // instead of leaving the inner snapshot's `.sig` behind.
+      signWithConfiguredKey(finalFile);
+      // Remove every intermediate (plaintext snapshot, compressed stage) and its sidecars. Leaving
+      // them behind defeats --encrypt: the whole point is that no readable copy remains.
+      for (const intermediate of [file, ...created]) {
+        if (intermediate === finalFile) continue;
+        for (const suffix of ['', '.manifest.json', '.sig']) {
+          fs.rmSync(`${intermediate}${suffix}`, { force: true });
+        }
+      }
+    } else {
+      signWithConfiguredKey(finalFile);
     }
     if (uploadCmd) {
       const tokens = uploadCmd.split(/\s+/).filter(Boolean);
-      const argv = uploadCmd.includes('{}')
-        ? tokens.map((t) => (t === '{}' ? finalFile : t))
-        : [...tokens, finalFile];
-      if (argv.length === 0) throw new Error('Empty --upload-cmd');
-      execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
+      if (tokens.length === 0) throw new Error('Empty --upload-cmd');
+      const files = [finalFile, `${finalFile}.manifest.json`];
+      // Offsite copies must be verifiable too; ship the signature when signing is configured.
+      if (fs.existsSync(`${finalFile}.sig`)) files.push(`${finalFile}.sig`);
+      for (const uploadFile of files) {
+        const argv = uploadCmd.includes('{}')
+          ? tokens.map((t) => (t === '{}' ? uploadFile : t))
+          : [...tokens, uploadFile];
+        execFileSync(argv[0]!, argv.slice(1), { stdio: 'inherit' });
+      }
     }
     recordBackupSuccess(dbPath, finalFile);
     appendBackupJournal(dbPath, {
@@ -268,8 +310,14 @@ try {
     console.log(`Last backup: ${info.path ?? 'none'} (age ${info.ageMs === null ? 'n/a' : Math.round(info.ageMs / 1000) + 's'})`);
   } else if (command === 'prune') {
     const dir = rest[0] || backupDir;
-    const keep = parseInt(optionValue(rest, '--keep') || '7', 10);
-    const days = parseInt(optionValue(rest, '--days') || '30', 10);
+    const keepRaw = optionValue(rest, '--keep') || '7';
+    const daysRaw = optionValue(rest, '--days') || '30';
+    const keep = Number.parseInt(keepRaw, 10);
+    const days = Number.parseInt(daysRaw, 10);
+    // `--keep 0` used to delete every backup, including the one just written. Reject it instead of
+    // silently turning an off-by-one into data loss; use a GFS tier with 0 to disable that tier.
+    if (!Number.isFinite(keep) || keep < 1) { console.error('--keep must be a positive integer'); process.exit(2); }
+    if (!Number.isFinite(days) || days < 0) { console.error('--days must be zero or a positive integer'); process.exit(2); }
     const retention = optionValue(rest, '--retention');
     const dryRun = hasFlag(rest, '--dry-run');
     let removed: string[];

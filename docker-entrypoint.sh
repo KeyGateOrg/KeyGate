@@ -13,7 +13,7 @@ if [ "${KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE:-false}" = "true" ]; then
     const Database = require("better-sqlite3");
     const fs = require("fs");
     const dbPath = process.env.KEYGATE_DB_PATH || "/app/data/keygate.sqlite";
-    if (!fs.existsSync(dbPath)) { console.log("no"); process.exit(0); }
+    if (!fs.existsSync(dbPath) || fs.statSync(dbPath).size === 0) { console.log("no"); process.exit(0); }
     const db = new Database(dbPath, { readonly: true });
     const v = db.pragma("user_version", { simple: true });
     db.close();

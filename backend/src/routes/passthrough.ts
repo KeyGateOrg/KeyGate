@@ -15,10 +15,11 @@ import {
   readMultipart,
   serializeMultipart,
 } from '../engine/proxy.js';
-import { assertEgressAllowed } from '../engine/egress.js';
+import { assertEgressAllowed, fetchWithEgress } from '../engine/egress.js';
 import { RequestLogRepo } from '../db/index.js';
 import { errorMessage } from '../errors.js';
 import { quotaRejections } from '../metrics.js';
+import { applyRawSecurityHeaders } from '../security-headers.js';
 
 // DECISION: Request headers are allowlisted rather than blocklisted (which is what the audit
 // finding called for). The gateway is a shared egress boundary: a client `Cookie`, `Forwarded`
@@ -257,9 +258,12 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // The client-controlled path was validated against the admin-configured provider
-      // origin immediately above; it cannot change host, protocol or escape the base path, and
-      // redirects are not followed (see `redirect` above). Accepted risk — see report.md §10.3.
-      const upstreamRes = await fetch(upstreamUrl, fetchOpts);
+      // origin immediately above; it cannot change host, protocol or escape the base path.
+      // `fetchWithEgress` re-applies the deployment policy and is told not to follow a 3xx, so a
+      // provider redirect is relayed to the caller instead of becoming an SSRF hop.
+      const upstreamRes = await fetchWithEgress(upstreamUrl, fetchOpts, CONFIG.egress, {
+        followRedirects: false,
+      });
       clearTimeout(timer);
       const latencyMs = Date.now() - startTime;
 
@@ -312,6 +316,9 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
       });
       forwarded['x-trace-id'] = traceId;
 
+      // Security headers are applied to the raw response too: `writeHead` bypasses Fastify's
+      // onSend hook, so the streaming path would otherwise be the one route without them.
+      applyRawSecurityHeaders(reply.raw, CONFIG.enableHsts && request.protocol === 'https');
       reply.raw.writeHead(upstreamRes.status, forwarded);
       clientCommitted = true;
 
