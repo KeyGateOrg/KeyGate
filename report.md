@@ -1424,10 +1424,20 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 
 ## 13. Delta re-audit — 3 December 2026 (`main@d702b25`)
 
+### Current alert status (13 December 2026)
+
+All open code-scanning alerts are now resolved:
+
+- **js/request-forgery** (#24): **Dismissed as a false positive.** The URL is an admin-configured provider base or a redirect hop validated by `enforceEgress`; `fetchWithEgress` always uses manual redirects, validates each hop, strips cross-origin headers, and refuses a preserved cross-origin body. The default `any` policy is intentional for self-hosted local providers.
+- **BranchProtectionID** (#23) & **CodeReviewID** (#20): **Dismissed as won't fix** — accepted risk for a solo-admin repository with strict required checks and `enforce_admins=true`; requiring a second reviewer would make `main` unmergeable.
+- **FuzzingID** (#22), **CIIBestPracticesID** (#21), **MaintainedID** (#19): **Dismissed as won't fix** — these require external program registration or repository age, not code changes.
+- **PinnedDependenciesID** (#15–#18) and **DangerousWorkflowID** (#14): **Fixed** — Dockerfile base images are digest-pinned and `release.yml` checks out `main` with a SHA-equality guard.
+
 **Scope:** the 35 commits merged after `bc8e176` (PRs #23–#69), open issues #60–#66, the current
 working tree, and the GitHub security/CI state. Each earlier finding was re-checked against the
 current source, not against the commit that claimed the fix. §13.1–§13.6 record the read-only
-re-audit; §13.7 records the follow-up fix pass that closed D-1–D-11.
+re-audit; §13.7 records the follow-up fix pass that closed D-1–D-11; §13.9 records the 12 December
+2026 follow-up and the final alert triage.
 
 ### 13.1 Current state
 
@@ -1437,7 +1447,7 @@ re-audit; §13.7 records the follow-up fix pass that closed D-1–D-11.
 | Working tree | clean before this pass; documentation corrections plus the D-1–D-11 fixes are staged for the follow-up commit (§13.7) |
 | CI / CodeQL / Release | **success** on `d702b25` |
 | Open PRs | **0** |
-| Open alerts | Dependabot **0**, code scanning **0**, secret scanning **0** |
+| Open alerts | Dependabot **0**, code scanning **0 open** (all fixed or dismissed), secret scanning **0** |
 | Open issues | #60–#66 (backup/ops enhancements; no open security issue) |
 | Backend | typecheck/lint/build pass; **249 tests**; coverage 65.81 / 55.42 / 76.48 / 67.89; `npm audit` 0 |
 | Frontend | lint/build pass; **123 tests**; coverage 72.06 / 63.98 / 60.35 / 74.82; `npm audit` 0 |
@@ -1698,3 +1708,63 @@ CI/CodeQL/Release green, required checks strict. Open issues #60–#66 are backu
 status checks on `main` (alongside `Backend (22)`, `Backend (26)`, `Frontend (22)`, `Frontend (26)`,
 `Docker image` and `Analyze JavaScript/TypeScript`), so a failing e2e or compose run blocks a merge.
 The earlier note describing them as advisory is superseded.
+
+### 13.9 Follow-up audit and remediation — 12–13 December 2026
+
+**Scope:** the merged audit-follow-up work (PR #94, `f212c91`), the four Dependabot PRs merged after it,
+the remaining GitHub code-scanning alerts, open issues #60–#66, and the release workflow run.
+
+**Fixes merged in PR #94:**
+
+| ID | Finding | Fix |
+|---|---|---|
+| H-1 | Backup staging ignored committed WAL frames; install was not atomic | `stageDatabase` copies the WAL and folds committed frames; `installVerifiedDatabase` verifies and atomically renames the staged file |
+| H-2 | Backup signatures were not enforced on every writer/restore | `signWithConfiguredKey` on every writer (scheduler and CLI); `assertBackupSignature` is strict; `applyProfileMinimal` re-signs after mutation |
+| H-3 | Decrypted/plaintext backup intermediates persisted | `0o600` on snapshots, archives and signatures; CLI temp directories cleaned on `SIGINT`/`SIGTERM` |
+| M-1..M-8 | Backup discovery, retention, progress and scheduler gaps | `listBackupArtifacts`, protected GFS keep-set, `backupDatabaseWithProgress` finalization, async scheduler, migration-gate manifest validation, `--keep 0` rejected |
+| L-4 | Invalid numeric environment values were accepted | `parsePositiveInt` validation |
+| A-1 | Cross-actor token operations lacked a gate | cross-actor refusal plus explicit break-glass flag |
+| A-6/A-7 | Raw responses lacked security headers; redirects could be followed | raw security headers and `fetchWithEgress` `followRedirects:false` for passthrough |
+| A-8 | Sidebar labels did not mark restricted endpoints | labels updated |
+| A-9 | Compose did not forward backup-related secrets | env forwarding added |
+| L-3 | Entrypoint could start against a zero-byte database | explicit guard |
+| Dockerfile | Mutable base images and no healthcheck | digest-pinned base images and healthcheck |
+| release.yml | Dangerous-workflow pattern used the payload SHA | checkout `main` plus an explicit SHA-equality guard |
+
+**Verification (13 December 2026, `main@7f3fc72` plus this follow-up commit):**
+
+| Check | Result |
+|---|---|
+| Backend lint / build | pass |
+| Backend tests | **312 passed / 34 files** (`npx vitest run --no-file-parallelism`) |
+| Backend audit | `npm audit --omit=dev --audit-level=high` → **0 vulnerabilities** |
+| Frontend lint / build | pass |
+| Frontend tests | **123 passed / 19 files** (`npx vitest run --no-file-parallelism`) |
+| Frontend audit | `npm audit --omit=dev --audit-level=high` → **0 vulnerabilities** |
+| Code scanning | **0 open** (all fixed or dismissed) |
+| Dependabot / secret scanning | **0 open** |
+| Open PRs | **0** |
+
+The full backend suite is flaky when files run in parallel on this Windows host; it completes cleanly
+with `--no-file-parallelism`. The earlier isolated reruns of `backup.test.ts`, `backup-ops.test.ts`,
+`security-preauth.test.ts` and `egress-chat-redirect.test.ts` also passed.
+
+**Alert triage:** #24 `js/request-forgery` was dismissed as a false positive (admin-configured provider
+base URL or policy-validated redirect hop; manual redirects and cross-origin stripping are active for
+every policy). #20 `CodeReviewID` and #23 `BranchProtectionID` are accepted risks for a solo-admin
+repository: `enforce_admins=true` and a single collaborator make a second required reviewer
+impractical, while eight required checks and strict up-to-date merges remain enabled. #19
+`MaintainedID`, #21 `CIIBestPracticesID` and #22 `FuzzingID` were dismissed as external-program or
+repository-age checks that cannot be satisfied by code changes. #15–#18 `PinnedDependenciesID` and
+#14 `DangerousWorkflowID` are fixed.
+
+**Release workflow:** the stale `waiting` run from 4 December was cancelled to unblock the
+`release` concurrency group, and run `48998098465` was approved. That run then failed in
+`cosign sign-blob` because the installed cosign v3 requires a bundle output. `release.yml` now writes
+`keygate-<tag>.tar.gz.bundle` and uploads that bundle instead of the deprecated `.sig`/`.pem` pair.
+The next successful CI run on `main` will publish the release.
+
+**Issues #60–#66:** all six remain open. They are backup/ops enhancements (granular restore, per-user
+export, catalog index, S3/R2/GCS backend, deduplication, CI canary restore, flock locks), not open
+security defects. The repository already has `runRestoreDrill` and backup-manifest verification, but
+the requested CI canary, catalog, deduplication and native lock backends are not implemented.
