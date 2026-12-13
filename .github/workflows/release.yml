@@ -142,8 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           cosign sign-blob --yes \
-            --output-signature "dist/keygate-${TAG}.tar.gz.sig" \
-            --output-certificate "dist/keygate-${TAG}.tar.gz.pem" \
+            --bundle "dist/keygate-${TAG}.tar.gz.bundle" \
             "dist/keygate-${TAG}.tar.gz"
 
       - name: Attest release provenance
@@ -197,6 +196,5 @@ jobs:
             --generate-notes \
             "dist/keygate-${TAG}.tar.gz" \
             "dist/keygate-${TAG}.spdx.json" \
-            "dist/keygate-${TAG}.tar.gz.sig" \
-            "dist/keygate-${TAG}.tar.gz.pem" \
+            "dist/keygate-${TAG}.tar.gz.bundle" \
             "dist/SHA256SUMS"
