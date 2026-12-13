@@ -1731,7 +1731,7 @@ the remaining GitHub code-scanning alerts, open issues #60–#66, and the releas
 | Dockerfile | Mutable base images and no healthcheck | digest-pinned base images and healthcheck |
 | release.yml | Dangerous-workflow pattern used the payload SHA | checkout `main` plus an explicit SHA-equality guard |
 
-**Verification (13 December 2026, `main@7f3fc72` plus this follow-up commit):**
+**Verification (13 December 2026, `main@a3862ff` plus this follow-up commit):**
 
 | Check | Result |
 |---|---|
@@ -1766,8 +1766,11 @@ repository-age checks that cannot be satisfied by code changes. #15–#18 `Pinne
 The re-run on `7fde250` (`49132372684`) then failed at the image push: `github.repository_owner` is
 `KeyGateOrg`, and GHCR rejects uppercase repository names (`invalid tag ... repository name must be
 lowercase`). The workflow now derives a lowercased image name in a `Compute image reference` step and
-uses it for both the build tags and `cosign sign`. The next successful CI run on `main` will publish
-the release.
+uses it for both the build tags and `cosign sign`.
+
+After that fix merged (`a3862ff`), CI stayed green, the `release` environment was approved, and run
+`49133130533` published **`v0.1.56`** with `keygate-v0.1.56.tar.gz`, the SPDX SBOM, the cosign
+`.bundle`, and `SHA256SUMS`, plus the `ghcr.io/keygateorg/keygate:v0.1.56` and `:latest` images.
 
 **Issues #60–#66:** all six remain open. They are backup/ops enhancements (granular restore, per-user
 export, catalog index, S3/R2/GCS backend, deduplication, CI canary restore, flock locks), not open
