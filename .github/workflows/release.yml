@@ -151,6 +151,18 @@ jobs:
         with:
           subject-path: dist/keygate-${{ steps.version.outputs.tag }}.tar.gz
 
+      # GHCR repository names must be lowercase, but the owner keeps its casing
+      # (`github.repository_owner` is `KeyGateOrg`).
+      - name: Compute image reference
+        if: steps.version.outputs.skip != 'true'
+        id: image
+        run: |
+          set -euo pipefail
+          owner="$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${owner}/keygate" >> "$GITHUB_OUTPUT"
+        env:
+          OWNER: ${{ github.repository_owner }}
+
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: steps.version.outputs.skip != 'true'
         with:
@@ -165,8 +177,8 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/keygate:${{ steps.version.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/keygate:latest
+            ${{ steps.image.outputs.name }}:${{ steps.version.outputs.tag }}
+            ${{ steps.image.outputs.name }}:latest
           build-args: |
             KEYGATE_BUILD_VERSION=${{ steps.version.outputs.tag }}
           provenance: true
@@ -178,7 +190,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/keygate:${TAG}"
+          cosign sign --yes "${{ steps.image.outputs.name }}:${TAG}"
 
       - name: Create release
         if: steps.version.outputs.skip != 'true'

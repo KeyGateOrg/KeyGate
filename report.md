@@ -1762,7 +1762,12 @@ repository-age checks that cannot be satisfied by code changes. #15–#18 `Pinne
 `release` concurrency group, and run `48998098465` was approved. That run then failed in
 `cosign sign-blob` because the installed cosign v3 requires a bundle output. `release.yml` now writes
 `keygate-<tag>.tar.gz.bundle` and uploads that bundle instead of the deprecated `.sig`/`.pem` pair.
-The next successful CI run on `main` will publish the release.
+
+The re-run on `7fde250` (`49132372684`) then failed at the image push: `github.repository_owner` is
+`KeyGateOrg`, and GHCR rejects uppercase repository names (`invalid tag ... repository name must be
+lowercase`). The workflow now derives a lowercased image name in a `Compute image reference` step and
+uses it for both the build tags and `cosign sign`. The next successful CI run on `main` will publish
+the release.
 
 **Issues #60–#66:** all six remain open. They are backup/ops enhancements (granular restore, per-user
 export, catalog index, S3/R2/GCS backend, deduplication, CI canary restore, flock locks), not open
