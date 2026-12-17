@@ -233,13 +233,20 @@ export class SmartRouter {
     targetModel: string,
     req: OpenAIChatRequest,
     timeoutMs: number,
-    _isHedged: boolean = false
+    _isHedged: boolean = false,
+    upstreamSignal?: AbortSignal
   ): Promise<{ response?: OpenAIChatResponse; streamResponse?: Response; latencyMs: number; statusCode: number; promptTokens: number; completionTokens: number }> {
     const decryptedKey = decryptSecret(keyRecord.encrypted_key, keyRecord.iv, keyRecord.tag);
     const prepared = await TemplateMapper.mapRequest(spec, req, decryptedKey, targetModel);
 
     const controller = new AbortController();
     const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = () => controller.abort();
+    if (upstreamSignal) {
+      if (upstreamSignal.aborted) controller.abort();
+      else upstreamSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    const signal = controller.signal;
 
     const startTime = Date.now();
     let upstreamRes: Response;
@@ -249,23 +256,26 @@ export class SmartRouter {
         method: prepared.method,
         headers: prepared.headers,
         body: prepared.body,
-        signal: controller.signal,
+        signal,
       });
     } catch (err) {
       clearTimeout(timeoutTimer);
+      if (upstreamSignal) upstreamSignal.removeEventListener('abort', onAbort);
       const latencyMs = Date.now() - startTime;
       const info = toErrorInfo(err);
       const isTimeout = err instanceof Error && err.name === 'AbortError';
+      const clientAborted = Boolean(upstreamSignal?.aborted);
       const classified = classifyError(
         isTimeout ? 504 : 500,
         {},
-        { message: info.message || (isTimeout ? 'Upstream request timed out' : 'Network error') },
+        { message: clientAborted ? 'Client disconnected' : info.message || (isTimeout ? 'Upstream request timed out' : 'Network error') },
         spec.error_classification
       );
       throw {
         classified,
         latencyMs,
         statusCode: isTimeout ? 504 : 500,
+        clientAborted,
       };
     }
 
@@ -286,6 +296,7 @@ export class SmartRouter {
         rawErrorBody = null;
       }
       clearTimeout(timeoutTimer);
+      if (upstreamSignal) upstreamSignal.removeEventListener('abort', onAbort);
 
       // Extract response headers as record
       const respHeaders: Record<string, string> = {};
@@ -314,6 +325,7 @@ export class SmartRouter {
       // As soon as the stream is handed to the client it can no longer be retried, so the
       // timeout only guards the headers phase here and the body is drained as-is.
       clearTimeout(timeoutTimer);
+      if (upstreamSignal) upstreamSignal.removeEventListener('abort', onAbort);
       return {
         streamResponse: upstreamRes,
         latencyMs,
@@ -333,20 +345,24 @@ export class SmartRouter {
       rawJson = await upstreamRes.json();
     } catch (err) {
       clearTimeout(timeoutTimer);
+      if (upstreamSignal) upstreamSignal.removeEventListener('abort', onAbort);
       const isTimeout = err instanceof Error && err.name === 'AbortError';
+      const clientAborted = Boolean(upstreamSignal?.aborted);
       const classified = classifyError(
         isTimeout ? 504 : 500,
         {},
-        { message: isTimeout ? 'Upstream timed out while reading the response body' : toErrorInfo(err).message || 'Failed to read upstream response body' },
+        { message: clientAborted ? 'Client disconnected' : isTimeout ? 'Upstream timed out while reading the response body' : toErrorInfo(err).message || 'Failed to read upstream response body' },
         spec.error_classification
       );
       throw {
         classified,
         latencyMs,
         statusCode: isTimeout ? 504 : 500,
+        clientAborted,
       };
     }
     clearTimeout(timeoutTimer);
+    if (upstreamSignal) upstreamSignal.removeEventListener('abort', onAbort);
 
     const mappedResponse = await TemplateMapper.mapResponse(spec, rawJson, req.model);
 
@@ -368,7 +384,8 @@ export class SmartRouter {
     req: OpenAIChatRequest,
     traceId: string = crypto.randomUUID(),
     gatewayKeyId?: string,
-    endpoint: string = 'chat'
+    endpoint: string = 'chat',
+    signal?: AbortSignal
   ): Promise<RouteAttemptResult> {
     // Pool resolution + health/ranking logic shared with engine/proxy.ts (engine/targeting.ts).
     const resolved = resolveTargets(aliasName, req.model, 'chat');
@@ -426,17 +443,29 @@ export class SmartRouter {
                 alias.hedged_delay_ms || 500,
                 traceId,
                 gatewayKeyId,
-                aliasName
+                aliasName,
+                signal
               );
             } catch (hedgeErr) {
+              const clientAborted = Boolean((hedgeErr as { clientAborted?: boolean })?.clientAborted || signal?.aborted);
+              if (clientAborted) throw hedgeErr;
               lastError = hedgeErr;
               continue;
             }
           }
         }
 
+        // Reserve HALF_OPEN probe slot before dispatch to prevent probe starvation/stranding.
+        let probeReserved = false;
+        if (cb.isKeyAvailable(key.id).isProbe) {
+          if (!cb.beginProbe(key.id)) {
+            continue;
+          }
+          probeReserved = true;
+        }
+
         try {
-          const attempt = await this.executeAttempt(spec, key, target.model, req, timeoutMs, false);
+          const attempt = await this.executeAttempt(spec, key, target.model, req, timeoutMs, false, signal);
 
           // Success: record in circuit breaker and logs
           cb.recordCallResult(
@@ -494,6 +523,11 @@ export class SmartRouter {
           };
         } catch (err) {
           const info = toErrorInfo(err);
+          const clientAborted = Boolean((err as { clientAborted?: boolean })?.clientAborted || signal?.aborted);
+          if (clientAborted) {
+            if (probeReserved) cb.releaseProbe(key.id);
+            throw err;
+          }
           const classified: ClassifiedError = info.classified ?? {
             errorType: 'fatal',
             statusCode: 500,
@@ -511,6 +545,9 @@ export class SmartRouter {
               classified.message,
               classified.retryAfterMs
             );
+          } else if (probeReserved) {
+            // Fatal errors bypass breaker accounting; release reserved probe to avoid stranding.
+            cb.releaseProbe(key.id);
           }
 
           RequestLogRepo.insert({
@@ -576,7 +613,8 @@ export class SmartRouter {
     hedgeDelayMs: number,
     traceId: string,
     gatewayKeyId: string | undefined,
-    aliasName: string
+    aliasName: string,
+    upstreamSignal?: AbortSignal
   ): Promise<RouteAttemptResult> {
     const cb = CircuitBreakerManager.getInstance();
 
@@ -587,9 +625,40 @@ export class SmartRouter {
       let secondaryFinished = false;
       let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
       let lastFailure: unknown = null;
+      let primaryProbeReserved = false;
+      let secondaryProbeReserved = false;
 
-      const recordFailure = (keyId: string, err: unknown) => {
+      const primaryController = new AbortController();
+      const secondaryController = new AbortController();
+      const onUpstreamAbort = () => {
+        primaryController.abort();
+        secondaryController.abort();
+      };
+      if (upstreamSignal) {
+        if (upstreamSignal.aborted) onUpstreamAbort();
+        else upstreamSignal.addEventListener('abort', onUpstreamAbort, { once: true });
+      }
+
+      const cleanup = () => {
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        if (upstreamSignal) upstreamSignal.removeEventListener('abort', onUpstreamAbort);
+      };
+
+      const isClientAbort = (err: unknown): boolean =>
+        Boolean((err as { clientAborted?: boolean })?.clientAborted || upstreamSignal?.aborted || primaryController.signal.aborted || secondaryController.signal.aborted);
+
+      const recordFailure = (keyId: string, err: unknown, isHedged: boolean, probeReserved: boolean) => {
         const info = toErrorInfo(err);
+        const clientAborted = isClientAbort(err);
+        if (clientAborted) {
+          if (probeReserved) cb.releaseProbe(keyId);
+          return;
+        }
+        // Ignore loser-cancellation after a winner has already been selected.
+        if (settled && err instanceof Error && err.name === 'AbortError') {
+          if (probeReserved) cb.releaseProbe(keyId);
+          return;
+        }
         const classified: ClassifiedError = info.classified ?? {
           errorType: 'fatal',
           statusCode: 500,
@@ -606,6 +675,8 @@ export class SmartRouter {
             classified.message,
             classified.retryAfterMs
           );
+        } else if (probeReserved) {
+          cb.releaseProbe(keyId);
         }
         RequestLogRepo.insert({
           id: crypto.randomUUID(),
@@ -622,7 +693,7 @@ export class SmartRouter {
           prompt_tokens: 0,
           completion_tokens: 0,
           is_stream: 0,
-          is_hedged: keyId === secondaryKey.id ? 1 : 0,
+          is_hedged: isHedged ? 1 : 0,
           request_snippet: JSON.stringify(req.messages?.slice(-1)),
           response_snippet: classified.message,
           endpoint: 'chat',
@@ -636,9 +707,14 @@ export class SmartRouter {
         if (settled) return;
         if (primaryFinished && (!secondaryLaunched || secondaryFinished)) {
           settled = true;
-          if (hedgeTimer) clearTimeout(hedgeTimer);
+          cleanup();
           reject(lastFailure);
         }
+      };
+
+      const cancelLoser = (winnerIsPrimary: boolean) => {
+        if (winnerIsPrimary && secondaryLaunched && !secondaryFinished) secondaryController.abort();
+        if (!winnerIsPrimary && !primaryFinished) primaryController.abort();
       };
 
       const finish = (
@@ -655,7 +731,8 @@ export class SmartRouter {
       ) => {
         if (settled) return;
         settled = true;
-        if (hedgeTimer) clearTimeout(hedgeTimer);
+        cleanup();
+        cancelLoser(!isHedged);
 
         cb.recordCallResult(keyId, true, res.latencyMs, res.promptTokens, res.completionTokens);
         const cost = computeCost(spec.id, model, res.promptTokens, res.completionTokens);
@@ -700,33 +777,60 @@ export class SmartRouter {
         });
       };
 
+      if (upstreamSignal?.aborted) {
+        cleanup();
+        reject({ classified: { errorType: 'fatal', statusCode: 499, message: 'Client disconnected' }, statusCode: 499, latencyMs: 0, clientAborted: true });
+        return;
+      }
+
+      // Reserve HALF_OPEN probes before dispatch (side-effect-free availability checks).
+      if (cb.isKeyAvailable(primaryKey.id).isProbe) {
+        primaryProbeReserved = cb.beginProbe(primaryKey.id);
+        if (!primaryProbeReserved) {
+          cleanup();
+          reject({ classified: { errorType: 'retryable', statusCode: 429, message: 'Primary probe already in flight' }, statusCode: 429, latencyMs: 0 });
+          return;
+        }
+      }
+
       // Launch primary
-      this.executeAttempt(spec, primaryKey, model, req, timeoutMs, false)
+      this.executeAttempt(spec, primaryKey, model, req, timeoutMs, false, primaryController.signal)
         .then((res) => {
           primaryFinished = true;
+          if (upstreamSignal?.aborted) return;
           finish(primaryKey.id, false, res);
         })
         .catch((err) => {
           primaryFinished = true;
           lastFailure = err;
-          recordFailure(primaryKey.id, err);
+          recordFailure(primaryKey.id, err, false, primaryProbeReserved);
           maybeReject();
         });
 
       // Launch speculative hedged request after delay
       hedgeTimer = setTimeout(() => {
-        if (primaryFinished || settled) return;
+        if (primaryFinished || settled || upstreamSignal?.aborted) return;
         secondaryLaunched = true;
+        if (cb.isKeyAvailable(secondaryKey.id).isProbe) {
+          secondaryProbeReserved = cb.beginProbe(secondaryKey.id);
+          if (!secondaryProbeReserved) {
+            secondaryFinished = true;
+            lastFailure = { classified: { errorType: 'retryable', statusCode: 429, message: 'Secondary probe already in flight' }, statusCode: 429, latencyMs: 0 };
+            maybeReject();
+            return;
+          }
+        }
 
-        this.executeAttempt(spec, secondaryKey, model, req, timeoutMs, true)
+        this.executeAttempt(spec, secondaryKey, model, req, timeoutMs, true, secondaryController.signal)
           .then((res) => {
             secondaryFinished = true;
+            if (upstreamSignal?.aborted) return;
             finish(secondaryKey.id, true, res);
           })
           .catch((err) => {
             secondaryFinished = true;
             lastFailure = err;
-            recordFailure(secondaryKey.id, err);
+            recordFailure(secondaryKey.id, err, true, secondaryProbeReserved);
             maybeReject();
           });
       }, hedgeDelayMs);

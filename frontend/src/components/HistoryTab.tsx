@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { 
   RefreshCw, 
   Radio, 
@@ -9,7 +9,7 @@ import {
   Braces
 } from 'lucide-react';
 import type { ChatHistoryEntry, HistoryPoolSummary } from '../types';
-import { clearHistory, deleteHistoryEntry, fetchHistory } from '../api';
+import { clearHistory, deleteHistoryEntry, errorMessage, fetchHistory } from '../api';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface HistoryTabProps {
@@ -39,34 +39,85 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ poolNames }) => {
   const [pendingClear, setPendingClear] = useState(false);
   const [pendingTrace, setPendingTrace] = useState<HistoryGroup | null>(null);
   const [isClearing, setIsClearing] = useState(false);
+  const inFlightRef = useRef<AbortController | null>(null);
 
-  const fetchPage = useCallback(() => {
-    return fetchHistory(selectedPool || undefined)
-      .then((data) => {
-        setAllEntries(data.entries);
-        setPools(data.pools);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Failed to load history');
-      });
+  const fetchPage = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await fetchHistory(selectedPool || undefined, 300, { signal });
+      if (signal?.aborted) return;
+      setAllEntries(data.entries);
+      setPools(data.pools);
+      setError(null);
+    } catch (err: unknown) {
+      if (signal?.aborted) return;
+      setError(errorMessage(err));
+    }
   }, [selectedPool]);
 
   const handleRefresh = () => {
+    inFlightRef.current?.abort();
+    const controller = new AbortController();
+    inFlightRef.current = controller;
     setIsLoading(true);
-    void fetchPage().finally(() => setIsLoading(false));
+    void fetchPage(controller.signal).finally(() => {
+      if (inFlightRef.current === controller) inFlightRef.current = null;
+      if (!controller.signal.aborted) setIsLoading(false);
+    });
   };
 
   useEffect(() => {
-    void fetchPage();
+    const controller = new AbortController();
+    // Defer the initial load so lint doesn't flag async state updates as synchronous-in-effect work.
+    const timer = setTimeout(() => { void fetchPage(controller.signal); }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [fetchPage]);
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      void fetchPage();
-    }, 6000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const schedule = () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      timer = setTimeout(() => { void tick(); }, 6000);
+    };
+
+    const tick = async () => {
+      timer = null;
+      if (cancelled || document.visibilityState !== 'visible') return;
+      inFlightRef.current?.abort();
+      const controller = new AbortController();
+      inFlightRef.current = controller;
+      await fetchPage(controller.signal);
+      if (inFlightRef.current === controller) inFlightRef.current = null;
+      if (!cancelled) schedule();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        void tick();
+      } else if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const onOnline = () => { if (!cancelled) void tick(); };
+
+    schedule();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+      inFlightRef.current?.abort();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+    };
   }, [autoRefresh, fetchPage]);
 
   // Seed the pool selector from history first, then fall back to the alias list.

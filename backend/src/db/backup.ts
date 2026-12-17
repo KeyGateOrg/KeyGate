@@ -249,6 +249,8 @@ export interface RestoreOptions {
 }
 
 export function restoreDatabase(source: string, targetPath: string, options: RestoreOptions = {}): RestoreResult {
+  // Enforce configured attestation before trusting a local snapshot.
+  assertConfiguredSignature(source);
   assertBackupManifest(source, { allowMismatch: options.allowManifestMismatch });
   assertValidBackup(source);
 
@@ -416,6 +418,7 @@ export function dryRunRestore(source: string, targetPath: string): RestoreDryRun
 }
 
 export function blueGreenRestore(source: string, targetPath: string, options: RestoreOptions = {}): RestoreResult {
+  assertConfiguredSignature(source);
   assertBackupManifest(source, { allowMismatch: options.allowManifestMismatch });
   assertValidBackup(source);
   const tmp = `${targetPath}.restored-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
@@ -972,12 +975,22 @@ export function verifyRecentBackups(dir: string, baseName: string, count: number
     .sort()
     .reverse()
     .slice(0, count);
+  const signingConfigured = Boolean(
+    process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_BACKUP_SIGNING_PUBLIC_KEY
+  );
   for (const name of files) {
     const file = path.join(dir, name);
     summary.checked += 1;
     summary.files.push(name);
     const issues: string[] = [];
     try {
+      if (signingConfigured) {
+        try {
+          assertConfiguredSignature(file);
+        } catch (err) {
+          issues.push(err instanceof Error ? err.message : String(err));
+        }
+      }
       const manifest = verifyBackupManifest(file, { ignoreKeyFingerprint: true });
       if (!manifest.ok) issues.push(...manifest.issues);
       const deep = deepVerify(file);
@@ -1728,12 +1741,15 @@ export function lastBackupSize(dir: string, baseName: string = 'keygate'): numbe
 
 export async function notifyBackupFailure(webhookUrl: string, entry: Record<string, unknown>): Promise<void> {
   try {
-    await fetch(webhookUrl, {
+    const res = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ event: 'backup-failure', timestamp: new Date().toISOString(), ...entry }),
     });
-  } catch {
-    // best-effort notification
+    if (!res.ok) {
+      console.error(`[Backup] Alert webhook responded ${res.status}`);
+    }
+  } catch (err) {
+    console.error(`[Backup] Alert webhook delivery failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }

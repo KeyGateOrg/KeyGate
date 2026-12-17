@@ -17,7 +17,6 @@ import {
 } from '../engine/proxy.js';
 import { assertEgressAllowed, fetchWithEgress } from '../engine/egress.js';
 import { RequestLogRepo } from '../db/index.js';
-import { errorMessage } from '../errors.js';
 import { quotaRejections } from '../metrics.js';
 import { applyRawSecurityHeaders } from '../security-headers.js';
 
@@ -201,10 +200,10 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
       if (upstreamUrl.origin !== baseUrl.origin || !upstreamUrl.pathname.startsWith(baseUrl.pathname)) {
         throw new Error('target escaped the provider base URL');
       }
-    } catch (err) {
+    } catch {
       return reply.status(400).send({
         error: {
-          message: `Invalid passthrough target: ${errorMessage(err)}`,
+          message: 'Invalid passthrough target.',
           type: 'invalid_request_error',
           param: null,
           code: 'invalid_path',
@@ -214,10 +213,10 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
 
     try {
       assertEgressAllowed(upstreamUrl);
-    } catch (err) {
+    } catch {
       return reply.status(403).send({
         error: {
-          message: `Provider '${provider}' is blocked by the deployment egress policy: ${errorMessage(err)}`,
+          message: `Provider '${provider}' is blocked by the deployment egress policy.`,
           type: 'invalid_request_error',
           param: null,
           code: 'egress_blocked',
@@ -230,6 +229,14 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
     let clientCommitted = false;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CONFIG.defaultTimeoutMs);
+    // DECISION: reply.raw 'close' is the client-disconnect signal; request.raw 'close' fires as
+    // soon as the body is consumed and would abort every passthrough call.
+    const onAborted = () => controller.abort();
+    const onClose = () => {
+      if (!reply.raw.writableEnded) controller.abort();
+    };
+    request.raw.on('aborted', onAborted);
+    reply.raw.on('close', onClose);
     try {
       const fetchOpts: RequestInit = {
         method: request.method,
@@ -336,36 +343,48 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (err) {
       clearTimeout(timer);
       const latencyMs = Date.now() - startTime;
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
-      CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, false, latencyMs);
-      RequestLogRepo.insert({
-        id: crypto.randomUUID(),
-        trace_id: traceId,
-        gateway_key_id: auth.keyId || null,
-        alias_name: null,
-        provider_id: provider,
-        key_id: selectedKey.id,
-        model: wildcard || 'passthrough',
-        status: 'error',
-        status_code: isTimeout ? 504 : 502,
-        error_type: isTimeout ? 'timeout' : 'retryable',
-        latency_ms: latencyMs,
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        is_stream: 0,
-        is_hedged: 0,
-        request_snippet: `${request.method.toUpperCase()} /${wildcard}`.slice(0, 300),
-        response_snippet: errorMessage(err).slice(0, 300),
-        endpoint: 'passthrough',
-        cost: 0,
-        pool_name: null,
-        created_at: new Date().toISOString(),
-      });
-      if (clientCommitted) {
-        reply.raw.end();
+      const clientAborted = request.raw.aborted || controller.signal.aborted;
+      const isTimeout = err instanceof Error && err.name === 'AbortError' && !clientAborted;
+      if (!clientAborted) {
+        CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, false, latencyMs);
+        RequestLogRepo.insert({
+          id: crypto.randomUUID(),
+          trace_id: traceId,
+          gateway_key_id: auth.keyId || null,
+          alias_name: null,
+          provider_id: provider,
+          key_id: selectedKey.id,
+          model: wildcard || 'passthrough',
+          status: 'error',
+          status_code: isTimeout ? 504 : 502,
+          error_type: isTimeout ? 'timeout' : 'retryable',
+          latency_ms: latencyMs,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          is_stream: 0,
+          is_hedged: 0,
+          request_snippet: `${request.method.toUpperCase()} /${wildcard}`.slice(0, 300),
+          response_snippet: isTimeout ? 'Upstream request timed out.' : 'Passthrough request failed.',
+          endpoint: 'passthrough',
+          cost: 0,
+          pool_name: null,
+          created_at: new Date().toISOString(),
+        });
+      }
+      if (clientCommitted || clientAborted) {
+        if (!reply.raw.writableEnded) reply.raw.end();
         return reply;
       }
-      return reply.status(isTimeout ? 504 : 502).send({ error: { message: `Passthrough failed: ${errorMessage(err)}` } });
+      return reply.status(isTimeout ? 504 : 502).send({
+        error: {
+          message: isTimeout ? 'Upstream request timed out.' : 'Passthrough request failed.',
+          type: 'api_error',
+          code: isTimeout ? 'upstream_timeout' : 'passthrough_failed',
+        },
+      });
+    } finally {
+      request.raw.off('aborted', onAborted);
+      reply.raw.off('close', onClose);
     }
   });
 };

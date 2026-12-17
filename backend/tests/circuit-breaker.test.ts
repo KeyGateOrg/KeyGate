@@ -112,12 +112,14 @@ describe('CircuitBreakerManager', () => {
     // Force circuit into OPEN with cooldown in the past
     ApiKeyRepo.updateCircuitState(testKeyId, 'OPEN', Date.now() - 1000, 3, 'Timeout');
 
-    // First check should transition to HALF_OPEN probe
+    // Availability is side-effect free; probe must be reserved before dispatch.
     const probeCheck = cb.isKeyAvailable(testKeyId);
     expect(probeCheck.available).toBe(true);
     expect(probeCheck.isProbe).toBe(true);
+    expect(cb.beginProbe(testKeyId)).toBe(true);
 
-    // Concurrent check while probe is in flight should be rejected
+    // Concurrent reservation/check while probe is in flight should be rejected
+    expect(cb.beginProbe(testKeyId)).toBe(false);
     const concurrentCheck = cb.isKeyAvailable(testKeyId);
     expect(concurrentCheck.available).toBe(false);
     expect(concurrentCheck.reason).toBe('probe_already_in_flight');

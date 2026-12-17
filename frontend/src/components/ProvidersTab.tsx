@@ -274,8 +274,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Provider Preset:</label>
+              <label htmlFor="qa-preset" className="block text-[11px] text-slate-400 mb-1">Provider Preset:</label>
               <select
+                id="qa-preset"
                 value={qaPreset}
                 onChange={(e) => handlePresetChange(e.target.value)}
                 className="w-full bg-slate-950 text-white border border-slate-800 rounded-lg px-2.5 py-2 text-xs focus:border-indigo-500 focus:outline-none"
@@ -294,8 +295,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Display Name:</label>
+              <label htmlFor="qa-name" className="block text-[11px] text-slate-400 mb-1">Display Name:</label>
               <input
+                id="qa-name"
                 type="text"
                 value={qaName}
                 onChange={(e) => setQaName(e.target.value)}
@@ -307,8 +309,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
             <div className="md:col-span-2">
               <div className="flex items-end gap-2">
                 <div className="flex-1">
-                  <label className="block text-[11px] text-slate-400 mb-1">Base API URL:</label>
+                  <label htmlFor="qa-base-url" className="block text-[11px] text-slate-400 mb-1">Base API URL:</label>
                   <input
+                    id="qa-base-url"
                     type="text"
                     value={qaBaseUrl}
                     onChange={(e) => setQaBaseUrl(e.target.value)}
@@ -328,9 +331,10 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Model:</label>
+              <label htmlFor="qa-model" className="block text-[11px] text-slate-400 mb-1">Model:</label>
               {qaModels.length > 0 ? (
                 <select
+                  id="qa-model"
                   value={qaModel}
                   onChange={(e) => {
                     setQaModel(e.target.value);
@@ -344,6 +348,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
                 </select>
               ) : (
                 <input
+                  id="qa-model"
                   type="text"
                   value={qaModel}
                   onChange={(e) => {
@@ -357,8 +362,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Pool (Alias) Name:</label>
+              <label htmlFor="qa-pool-name" className="block text-[11px] text-slate-400 mb-1">Pool (Alias) Name:</label>
               <input
+                id="qa-pool-name"
                 type="text"
                 value={qaPoolName}
                 onChange={(e) => setQaPoolName(e.target.value)}
@@ -368,10 +374,11 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
             </div>
 
             <div className="md:col-span-2">
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label htmlFor="qa-api-key" className="block text-[11px] text-slate-400 mb-1">
                 API Key {selectedPresetDef?.needsKey ? <span className="text-rose-400">(required for {selectedPresetDef?.label})</span> : <span className="text-slate-400">(optional for local servers)</span>}:
               </label>
               <input
+                id="qa-api-key"
                 type="password"
                 value={qaApiKey}
                 onChange={(e) => setQaApiKey(e.target.value)}
@@ -442,10 +449,11 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
                 </p>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                    <label htmlFor="qa-curl-command" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                       cURL Command Example:
                     </label>
                     <textarea
+                      id="qa-curl-command"
                       value={curlCommand}
                       onChange={(e) => setCurlCommand(e.target.value)}
                       placeholder={`curl -X POST https://api.anthropic.com/v1/messages \\\n  -H "x-api-key: $ANTHROPIC_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "claude-3-5-sonnet", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 100}'`}
@@ -454,10 +462,11 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                    <label htmlFor="qa-sample-response" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                       Sample Response JSON (Optional, helps auto-map output):
                     </label>
                     <textarea
+                      id="qa-sample-response"
                       value={sampleResponse}
                       onChange={(e) => setSampleResponse(e.target.value)}
                       placeholder={`{\n  "id": "msg_01",\n  "content": [{"type": "text", "text": "Hello! How can I help you today?"}],\n  "usage": {"input_tokens": 10, "output_tokens": 15}\n}`}

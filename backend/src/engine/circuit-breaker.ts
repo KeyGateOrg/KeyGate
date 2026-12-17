@@ -128,6 +128,7 @@ export class CircuitBreakerManager {
   }
 
   // DECISION: Check whether a key is healthy and available for routing, handling HALF_OPEN single-probe transition.
+  // Availability checks are side-effect free; callers must reserve a HALF_OPEN probe before dispatch.
   public isKeyAvailable(keyId: string): { available: boolean; reason?: string; isProbe?: boolean } {
     const key = ApiKeyRepo.getById(keyId);
     if (!key) return { available: false, reason: 'key_not_found' };
@@ -149,10 +150,8 @@ export class CircuitBreakerManager {
     // Check circuit breaker state
     if (key.circuit_state === 'OPEN') {
       if (now >= key.cooldown_until) {
-        // Cooldown expired: allow a single half-open probe
+        // Cooldown expired: allow a single half-open probe (reservation happens at dispatch).
         if (!this.halfOpenProbingKeys.has(keyId)) {
-          this.halfOpenProbingKeys.add(keyId);
-          ApiKeyRepo.updateCircuitState(keyId, 'HALF_OPEN', 0, key.consecutive_failures);
           return { available: true, isProbe: true };
         }
         return { available: false, reason: 'probe_already_in_flight' };
@@ -165,11 +164,26 @@ export class CircuitBreakerManager {
       if (this.halfOpenProbingKeys.has(keyId)) {
         return { available: false, reason: 'probe_already_in_flight' };
       }
-      this.halfOpenProbingKeys.add(keyId);
       return { available: true, isProbe: true };
     }
 
     return { available: true };
+  }
+
+  // Reserve a HALF_OPEN probe slot. Returns false if another probe is already in flight.
+  public beginProbe(keyId: string): boolean {
+    const key = ApiKeyRepo.getById(keyId);
+    if (!key || !key.is_active) return false;
+    if (this.halfOpenProbingKeys.has(keyId)) return false;
+    this.halfOpenProbingKeys.add(keyId);
+    if (key.circuit_state !== 'HALF_OPEN') {
+      ApiKeyRepo.updateCircuitState(keyId, 'HALF_OPEN', 0, key.consecutive_failures);
+    }
+    return true;
+  }
+
+  public releaseProbe(keyId: string): void {
+    this.halfOpenProbingKeys.delete(keyId);
   }
 
   // DECISION: Compute rolling percentile latencies (p50, p95) using nearest-rank algorithm over sliding window.

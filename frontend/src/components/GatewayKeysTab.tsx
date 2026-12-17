@@ -153,10 +153,17 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
     }
   };
 
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async (text: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard is unavailable in this browser context.');
+      }
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+    }
   };
 
   return (
@@ -248,7 +255,7 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
                     aria-label="Select all active gateway keys"
                     checked={activeKeys.length > 0 && selectedIds.length === activeKeys.length}
                     onChange={(event) => setSelectedIds(event.target.checked ? activeKeys.map((key) => key.id) : [])}
-                    className="rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0"
+                    className="h-4 w-4 min-h-6 min-w-6 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0"
                   />
                 </th>
                 <th className="py-3 px-4">Key Name</th>
@@ -271,7 +278,7 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
                       disabled={!k.is_active}
                       checked={selectedIds.includes(k.id)}
                       onChange={() => toggleSelected(k.id)}
-                      className="rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0 disabled:opacity-30"
+                      className="h-4 w-4 min-h-6 min-w-6 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0 disabled:opacity-30"
                     />
                   </td>
                   <td className="py-3 px-4 font-sans font-semibold text-white">
@@ -379,7 +386,7 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
         <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 flex items-center justify-between gap-3 font-mono text-xs text-emerald-400 break-all">
           <span>{newlyCreatedToken}</span>
           <button
-            onClick={() => newlyCreatedToken && handleCopy(newlyCreatedToken)}
+            onClick={() => { if (newlyCreatedToken) void handleCopy(newlyCreatedToken); }}
             aria-label="Copy gateway token"
             className="min-h-8 min-w-8 p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white flex-shrink-0 inline-flex items-center justify-center"
           >
@@ -603,9 +610,9 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
           <button
             type="button"
-            onClick={() =>
-              handleCopy((bulkTokens ?? []).map((entry) => `${entry.name}: ${entry.token}`).join('\n'))
-            }
+            onClick={() => {
+              void handleCopy((bulkTokens ?? []).map((entry) => `${entry.name}: ${entry.token}`).join('\n'));
+            }}
             className="min-h-8 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
           >
             <Copy className="w-3.5 h-3.5" />

@@ -87,10 +87,17 @@ export const AdminTokensTab: React.FC = () => {
     return () => controller.abort();
   }, []);
 
-  const copyToken = (value: string) => {
-    void navigator.clipboard.writeText(value);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const copyToken = async (value: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard is unavailable in this browser context.');
+      }
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+    }
   };
 
   const handleCreate = async (event: React.FormEvent) => {
@@ -349,7 +356,7 @@ export const AdminTokensTab: React.FC = () => {
           <span>{revealed?.token}</span>
           <button
             type="button"
-            onClick={() => revealed && copyToken(revealed.token)}
+            onClick={() => { if (revealed) void copyToken(revealed.token); }}
             aria-label="Copy admin token"
             className="min-h-8 min-w-8 p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white flex-shrink-0 inline-flex items-center justify-center"
           >

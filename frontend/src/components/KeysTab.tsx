@@ -64,13 +64,23 @@ export const KeysTab: React.FC<KeysTabProps> = ({ keys, providers, onRefresh }) 
   };
 
   const handleToggle = async (k: ApiKeyItem) => {
-    await updateKey(k.id, { is_active: !k.is_active });
-    onRefresh();
+    setErrorMsg(null);
+    try {
+      await updateKey(k.id, { is_active: !k.is_active });
+      onRefresh();
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+    }
   };
 
   const handleReset = async (id: string) => {
-    await updateKey(id, { reset_circuit: true });
-    onRefresh();
+    setErrorMsg(null);
+    try {
+      await updateKey(id, { reset_circuit: true });
+      onRefresh();
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+    }
   };
 
   const handleDelete = async () => {

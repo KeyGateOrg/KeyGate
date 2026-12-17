@@ -337,14 +337,33 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
       }
     }
 
+    const upstreamController = new AbortController();
+    // DECISION: reply.raw 'close' is the client-disconnect signal. request.raw 'close' fires as
+    // soon as the request body is consumed, so listening there would abort every upstream call.
+    const onAborted = () => upstreamController.abort();
+    const onClose = () => {
+      if (!reply.raw.writableEnded) upstreamController.abort();
+    };
+    request.raw.on('aborted', onAborted);
+    reply.raw.on('close', onClose);
+    const cleanupAbort = () => {
+      request.raw.off('aborted', onAborted);
+      reply.raw.off('close', onClose);
+    };
     try {
       const result = await router.routeChatCompletion(
         body.model,
         body,
         traceId,
         auth.keyId,
-        'chat'
+        'chat',
+        upstreamController.signal
       );
+
+      // If client already disconnected, do not write to a dead socket.
+      if (request.raw.aborted || upstreamController.signal.aborted) {
+        return reply;
+      }
 
       // Handle non-streaming response (usage and cost were already logged by the router)
       if (!body.stream) {
@@ -384,6 +403,9 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
         let buffer = '';
         let streamUsage = null as StreamUsage | null;
         let streamedContent = '';
+        const abortReader = () => { void reader.cancel().catch(() => undefined); };
+        upstreamController.signal.addEventListener('abort', abortReader, { once: true });
+        let clientDisconnected = false;
 
         const writeLine = async (chunk: string): Promise<void> => {
           if (!reply.raw.write(chunk)) {
@@ -434,6 +456,10 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
 
         try {
           while (true) {
+            if (upstreamController.signal.aborted || request.raw.aborted) {
+              clientDisconnected = true;
+              break;
+            }
             const { done, value } = await reader.read();
             if (done) break;
 
@@ -442,47 +468,62 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
             buffer = lines.pop() || '';
 
             for (const line of lines) {
+              if (upstreamController.signal.aborted || request.raw.aborted) {
+                clientDisconnected = true;
+                break;
+              }
               await processLine(line);
             }
+            if (clientDisconnected) break;
           }
 
-          if (buffer.trim()) {
+          if (!clientDisconnected && buffer.trim()) {
             await processLine(buffer);
           }
 
-          // Emit final standard [DONE] sentinel
-          await writeLine('data: [DONE]\n\n');
-        } finally {
-          reader.releaseLock();
-          reply.raw.end();
-        }
-
-        // Backfill real usage once the upstream stream is fully drained.
-        const promptTokens = streamUsage?.prompt_tokens || 0;
-        const completionTokens = streamUsage?.completion_tokens || 0;
-        if (streamUsage || streamedContent) {
-          const cost = computeCost(result.providerId, result.model, promptTokens, completionTokens);
-          if (result.logId) {
-            RequestLogRepo.finalizeUsageById(result.logId, promptTokens, completionTokens, cost);
-          } else {
-            RequestLogRepo.finalizeUsage(traceId, promptTokens, completionTokens, cost, auth.keyId ?? null);
+          // Emit final standard [DONE] sentinel only for completed streams.
+          if (!clientDisconnected) {
+            await writeLine('data: [DONE]\n\n');
           }
-          if (cost > 0) ApiKeyRepo.addDailyUsage(result.keyId, cost);
-          GatewayQuota.addTokens(auth.keyId || '', promptTokens + completionTokens);
+        } catch (err) {
+          if (!(upstreamController.signal.aborted || request.raw.aborted)) {
+            throw err;
+          }
+          clientDisconnected = true;
+        } finally {
+          upstreamController.signal.removeEventListener('abort', abortReader);
+          reader.releaseLock();
+          if (!reply.raw.writableEnded) reply.raw.end();
         }
 
-        recordChatHistory({
-          traceId,
-          poolName: body.model,
-          providerId: result.providerId,
-          keyId: result.keyId,
-          model: result.model,
-          userMessage: lastUserPrompt(body.messages),
-          assistantMessage: streamedContent || null,
-          promptTokens,
-          completionTokens,
-          isStream: true,
-        });
+        // Backfill real usage once the upstream stream is fully drained (skip if client disconnected).
+        if (!clientDisconnected) {
+          const promptTokens = streamUsage?.prompt_tokens || 0;
+          const completionTokens = streamUsage?.completion_tokens || 0;
+          if (streamUsage || streamedContent) {
+            const cost = computeCost(result.providerId, result.model, promptTokens, completionTokens);
+            if (result.logId) {
+              RequestLogRepo.finalizeUsageById(result.logId, promptTokens, completionTokens, cost);
+            } else {
+              RequestLogRepo.finalizeUsage(traceId, promptTokens, completionTokens, cost, auth.keyId ?? null);
+            }
+            if (cost > 0) ApiKeyRepo.addDailyUsage(result.keyId, cost);
+            GatewayQuota.addTokens(auth.keyId || '', promptTokens + completionTokens);
+          }
+
+          recordChatHistory({
+            traceId,
+            poolName: body.model,
+            providerId: result.providerId,
+            keyId: result.keyId,
+            model: result.model,
+            userMessage: lastUserPrompt(body.messages),
+            assistantMessage: streamedContent || null,
+            promptTokens,
+            completionTokens,
+            isStream: true,
+          });
+        }
 
         return reply;
       }
@@ -491,9 +532,14 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
         error: { message: 'Failed to establish upstream streaming response.', type: 'api_error' },
       });
     } catch (err) {
+      if (upstreamController.signal.aborted || request.raw.aborted) {
+        return reply;
+      }
       const info = toErrorInfo(err);
       const statusCode = info.statusCode || info.classified?.statusCode || 500;
       return reply.status(statusCode).send(toOpenAIError(info));
+    } finally {
+      cleanupAbort();
     }
   });
 };
