@@ -238,6 +238,10 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
     if (!manifest.ok) {
       throw new Error(`backup manifest check failed: ${manifest.issues.join('; ')}`);
     }
+    // Mirror restore/rollback policy: when signing is configured, an unsigned or tampered backup
+    // must not pass the drill.
+    const { assertConfiguredSignature } = await import('./backup.js');
+    assertConfiguredSignature(backup);
 
     if (!scratchDir) {
       scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keygate-drill-'));

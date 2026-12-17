@@ -5,7 +5,7 @@ import path from 'path';
 import { CONFIG } from '../config.js';
 import { CURRENT_KEY_VERSION } from '../crypto.js';
 import { SCHEMA_SQL } from './schema.js';
-import { assertValidBackup, backupBaseName, defaultBackupDir, lastBackupInfo, snapshotBeforeMigration } from './backup.js';
+import { assertConfiguredSignature, assertValidBackup, backupBaseName, defaultBackupDir, lastBackupInfo, snapshotBeforeMigration } from './backup.js';
 import { verifyBackupManifest } from './manifest.js';
 import { CURRENT_SCHEMA_VERSION, runMigrations } from './migrations.js';
 import type { 
@@ -69,8 +69,10 @@ export function getDb(): Database.Database {
       );
     }
     // Filename freshness alone is not evidence that the file is a usable database; a truncated or
-    // half-written snapshot must not satisfy the gate.
+    // half-written snapshot must not satisfy the gate. If signing is configured, also require a
+    // valid signature before trusting a pre-migration snapshot.
     try {
+      assertConfiguredSignature(info.path!);
       assertValidBackup(info.path!);
       const manifest = verifyBackupManifest(info.path!);
       if (!manifest.ok) throw new Error(manifest.issues.join('; '));
@@ -95,8 +97,16 @@ export function getDb(): Database.Database {
     }
   }
 
-  dbInstance.exec(SCHEMA_SQL);
-  runMigrations(dbInstance);
+  // PRAGMAs must run outside a transaction (WAL mode/safety changes are transactional-incompatible).
+  dbInstance.pragma('journal_mode = WAL');
+  dbInstance.pragma('synchronous = NORMAL');
+  dbInstance.pragma('foreign_keys = ON');
+  // Run schema+migrations atomically so a crash does not leave a half-migrated DB stamped/usable.
+  const migrate = dbInstance.transaction(() => {
+    dbInstance!.exec(SCHEMA_SQL);
+    runMigrations(dbInstance!);
+  });
+  migrate();
 
   return dbInstance;
 }
@@ -114,13 +124,13 @@ export const ProviderRepo = {
     const db = getDb();
     const stmt = db.prepare(`
       INSERT INTO providers (id, name, description, preset, spec_yaml, is_active, updated_at)
-      VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, 1, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         description = excluded.description,
         preset = excluded.preset,
         spec_yaml = excluded.spec_yaml,
-        updated_at = datetime('now')
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
     `);
     stmt.run(provider.id, provider.name, provider.description || null, provider.preset || 'custom', provider.spec_yaml);
   },
@@ -144,7 +154,7 @@ export const ProviderRepo = {
 
   toggleActive(id: string, isActive: boolean): void {
     const db = getDb();
-    db.prepare(`UPDATE providers SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(isActive ? 1 : 0, id);
+    db.prepare(`UPDATE providers SET is_active = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`).run(isActive ? 1 : 0, id);
   }
 };
 
@@ -168,7 +178,7 @@ export const ApiKeyRepo = {
       INSERT INTO api_keys (
         id, provider_id, key_name, encrypted_key, iv, tag, key_prefix, key_suffix,
         rpm_cap, tpm_cap, daily_budget_cap, key_version, is_active, circuit_state, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CLOSED', datetime('now'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'CLOSED', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
     `);
     stmt.run(
       key.id,
@@ -208,7 +218,7 @@ export const ApiKeyRepo = {
       UPDATE api_keys 
       SET circuit_state = ?, cooldown_until = ?, consecutive_failures = ?, 
           last_error = coalesce(?, last_error), disabled_reason = coalesce(?, disabled_reason),
-          updated_at = datetime('now')
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ?
     `).run(state, cooldownUntil, consecutiveFailures, lastError || null, disabledReason || null, id);
   },
@@ -217,7 +227,7 @@ export const ApiKeyRepo = {
     const db = getDb();
     db.prepare(`
       UPDATE api_keys 
-      SET is_active = ?, disabled_reason = ?, updated_at = datetime('now')
+      SET is_active = ?, disabled_reason = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ?
     `).run(isActive ? 1 : 0, disabledReason || null, id);
   },
@@ -226,7 +236,7 @@ export const ApiKeyRepo = {
     const db = getDb();
     db.prepare(`
       UPDATE api_keys 
-      SET rpm_cap = ?, tpm_cap = ?, daily_budget_cap = ?, updated_at = datetime('now')
+      SET rpm_cap = ?, tpm_cap = ?, daily_budget_cap = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ?
     `).run(rpm_cap, tpm_cap, daily_budget_cap, id);
   },
@@ -242,7 +252,7 @@ export const ApiKeyRepo = {
   addDailyUsage(id: string, amount: number): void {
     if (!(amount > 0)) return;
     const db = getDb();
-    db.prepare(`UPDATE api_keys SET daily_usage = daily_usage + ?, updated_at = datetime('now') WHERE id = ?`)
+    db.prepare(`UPDATE api_keys SET daily_usage = daily_usage + ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
       .run(amount, id);
   }
 };
@@ -278,7 +288,7 @@ export const ModelAliasRepo = {
         daily_token_cap, daily_spend_cap, hedging_enabled, hedged_delay_ms, timeout_ms, is_active,
         search_enabled, search_provider, search_max_results, search_max_rounds, search_off_notice,
         classifier_provider_id, classifier_model, tiers_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       ON CONFLICT(alias_name) DO UPDATE SET
         strategy = excluded.strategy,
         targets_json = excluded.targets_json,
@@ -298,7 +308,7 @@ export const ModelAliasRepo = {
         classifier_provider_id = excluded.classifier_provider_id,
         classifier_model = excluded.classifier_model,
         tiers_json = excluded.tiers_json,
-        updated_at = datetime('now')
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
     `);
     stmt.run(
       alias.id,
@@ -366,14 +376,14 @@ export const GatewayKeyRepo = {
       INSERT INTO gateway_keys (
         id, name, token_hash, token_prefix, token_suffix, is_active,
         rpm_limit, tpm_limit, allowed_aliases_json, expires_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, datetime('now'))
+      ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         token_hash = excluded.token_hash,
         token_prefix = excluded.token_prefix,
         token_suffix = excluded.token_suffix,
         is_active = 1,
-        updated_at = datetime('now')
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
     `);
     stmt.run(
       key.id,
@@ -413,7 +423,7 @@ export const GatewayKeyRepo = {
     const db = getDb();
     const res = db.prepare(`
       UPDATE gateway_keys
-      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = datetime('now')
+      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ? AND is_active = 1
     `).run(token.token_hash, token.token_prefix, token.token_suffix, token.expires_at, id);
     return res.changes > 0;
@@ -433,7 +443,7 @@ export const GatewayKeyRepo = {
     const db = getDb();
     const stmt = db.prepare(`
       UPDATE gateway_keys
-      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = datetime('now')
+      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ? AND is_active = 1
     `);
     const rotateAll = db.transaction((rows: typeof items) => {
@@ -450,14 +460,14 @@ export const GatewayKeyRepo = {
   setExpiry(id: string, expiresAt: number | null): boolean {
     const db = getDb();
     const res = db.prepare(`
-      UPDATE gateway_keys SET expires_at = ?, updated_at = datetime('now') WHERE id = ? AND is_active = 1
+      UPDATE gateway_keys SET expires_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND is_active = 1
     `).run(expiresAt, id);
     return res.changes > 0;
   },
 
   revoke(id: string): boolean {
     const db = getDb();
-    const res = db.prepare(`UPDATE gateway_keys SET is_active = 0, updated_at = datetime('now') WHERE id = ?`).run(id);
+    const res = db.prepare(`UPDATE gateway_keys SET is_active = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`).run(id);
     return res.changes > 0;
   },
 
@@ -493,7 +503,7 @@ export const AdminTokenRepo = {
     db.transaction(() => {
       db.prepare(`
         INSERT INTO admin_identity_seeds (actor, token_hash) VALUES (?, ?)
-        ON CONFLICT(actor) DO UPDATE SET token_hash = excluded.token_hash, updated_at = datetime('now')
+        ON CONFLICT(actor) DO UPDATE SET token_hash = excluded.token_hash, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       `).run(entry.actor, entry.token_hash);
 
       // First run after an upgrade: an existing row for this actor means it was rotated (or
@@ -547,7 +557,7 @@ export const AdminTokenRepo = {
     const db = getDb();
     const res = db.prepare(`
       UPDATE admin_tokens
-      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = datetime('now')
+      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ? AND is_active = 1
     `).run(token.token_hash, token.token_prefix, token.token_suffix, token.expires_at, id);
     return res.changes > 0;
@@ -556,7 +566,7 @@ export const AdminTokenRepo = {
   setExpiry(id: string, expiresAt: number | null): boolean {
     const db = getDb();
     const res = db.prepare(`
-      UPDATE admin_tokens SET expires_at = ?, updated_at = datetime('now') WHERE id = ? AND is_active = 1
+      UPDATE admin_tokens SET expires_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND is_active = 1
     `).run(expiresAt, id);
     return res.changes > 0;
   },
@@ -564,7 +574,7 @@ export const AdminTokenRepo = {
   revoke(id: string): boolean {
     const db = getDb();
     const res = db.prepare(`
-      UPDATE admin_tokens SET is_active = 0, updated_at = datetime('now') WHERE id = ?
+      UPDATE admin_tokens SET is_active = 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?
     `).run(id);
     return res.changes > 0;
   },
@@ -646,7 +656,7 @@ export const RequestLogRepo = {
     const row = db.prepare(`
       SELECT COALESCE(SUM(cost), 0) AS spend
       FROM request_logs
-      WHERE key_id = ? AND created_at >= datetime('now', 'start of day')
+      WHERE key_id = ? AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','start of day')
     `).get(keyId) as { spend?: number } | undefined;
     return row?.spend || 0;
   },
@@ -658,7 +668,7 @@ export const RequestLogRepo = {
         COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
         COALESCE(SUM(cost), 0) AS spend
       FROM request_logs
-      WHERE alias_name = ? AND created_at >= datetime('now', 'start of day')
+      WHERE alias_name = ? AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','start of day')
     `).get(aliasName) as { tokens?: number; spend?: number } | undefined;
     return { tokens: row?.tokens || 0, spend: row?.spend || 0 };
   },
@@ -671,7 +681,7 @@ export const RequestLogRepo = {
         COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
         COALESCE(SUM(cost), 0) AS spend
       FROM request_logs
-      WHERE gateway_key_id = ? AND created_at >= datetime('now', 'start of day')
+      WHERE gateway_key_id = ? AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','start of day')
     `).get(gatewayKeyId) as { requests?: number; tokens?: number; spend?: number } | undefined;
     return { requests: row?.requests || 0, tokens: row?.tokens || 0, spend: row?.spend || 0 };
   },
@@ -681,7 +691,7 @@ export const RequestLogRepo = {
     const row = db.prepare(`
       SELECT COALESCE(SUM(cost), 0) AS spend
       FROM request_logs
-      WHERE created_at >= datetime('now', 'start of day')
+      WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','start of day')
     `).get() as { spend?: number } | undefined;
     return row?.spend || 0;
   },
@@ -695,7 +705,7 @@ export const RequestLogRepo = {
         COALESCE(SUM(cost), 0) AS spend,
         COUNT(*) AS requests
       FROM request_logs
-      WHERE created_at >= datetime('now', 'start of day')
+      WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','start of day')
         AND COALESCE(alias_name, model, '') != ''
       GROUP BY COALESCE(alias_name, model)
       ORDER BY spend DESC
@@ -735,7 +745,7 @@ export const RequestLogRepo = {
     const db = getDb();
     const res = db.prepare(`
       DELETE FROM request_logs 
-      WHERE created_at < datetime('now', '-' || ? || ' days')
+      WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || ? || ' days')
     `).run(retentionDays);
     return res.changes;
   },
@@ -758,7 +768,7 @@ export const RequestLogRepo = {
         SUM(prompt_tokens) as totalPromptTokens,
         SUM(completion_tokens) as totalCompletionTokens
       FROM request_logs
-      WHERE created_at >= datetime('now', '-24 hours')
+      WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
     `).get() as StatsRow | undefined;
 
     return {
@@ -878,7 +888,7 @@ export const ChatHistoryRepo = {
 
   purgeOlderThan(retentionDays: number): number {
     const db = getDb();
-    return db.prepare(`DELETE FROM chat_history WHERE created_at < datetime('now', '-' || ? || ' days')`).run(retentionDays).changes;
+    return db.prepare(`DELETE FROM chat_history WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || ? || ' days')`).run(retentionDays).changes;
   }
 };
 
@@ -936,11 +946,11 @@ export const PricingRepo = {
     const id = row.id || crypto.randomUUID();
     const stmt = db.prepare(`
       INSERT INTO model_pricing (id, provider_id, model, input_per_mtok, output_per_mtok, updated_at)
-      VALUES (?, ?, ?, ?, ?, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       ON CONFLICT(provider_id, model) DO UPDATE SET
         input_per_mtok = excluded.input_per_mtok,
         output_per_mtok = excluded.output_per_mtok,
-        updated_at = datetime('now')
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
     `);
     stmt.run(id, row.provider_id, row.model, row.input_per_mtok, row.output_per_mtok);
     return id;
@@ -994,7 +1004,7 @@ export const StickyRouteRepo = {
     const db = getDb();
     db.prepare(`
       INSERT INTO sticky_routes (resource_id, pool_name, endpoint, provider_id, key_id, created_at)
-      VALUES (?, ?, ?, ?, ?, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       ON CONFLICT(resource_id) DO UPDATE SET
         pool_name = excluded.pool_name,
         endpoint = excluded.endpoint,
@@ -1014,7 +1024,7 @@ export const StickyRouteRepo = {
   purgeOlderThan(retentionDays: number = 30): number {
     const db = getDb();
     const res = db.prepare(`
-      DELETE FROM sticky_routes WHERE created_at < datetime('now', '-' || ? || ' days')
+      DELETE FROM sticky_routes WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || ? || ' days')
     `).run(retentionDays);
     return res.changes;
   }

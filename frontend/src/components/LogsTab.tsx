@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   RefreshCw, 
   CheckCircle2, 
@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import type { RequestLog, Provider, EndpointKind } from '../types';
 import { ENDPOINT_KINDS } from '../types';
-import { fetchLogs } from '../api';
+import { errorMessage, fetchLogs } from '../api';
 import { Modal } from './Modal';
 
 interface LogsTabProps {
@@ -23,40 +23,94 @@ export const LogsTab: React.FC<LogsTabProps> = ({ providers }) => {
   const [endpointFilter, setEndpointFilter] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedLog, setSelectedLog] = useState<RequestLog | null>(null);
+  const inFlightRef = useRef<AbortController | null>(null);
 
-  const fetchLogsPage = useCallback(() => {
-    return fetchLogs({
-      status: statusFilter || undefined,
-      provider_id: providerFilter || undefined,
-      model: modelFilter || undefined,
-      endpoint: endpointFilter || undefined,
-      limit: 100,
-    })
-      .then((data) => {
-        setLogs(data);
-      })
-      .catch((err) => {
-        console.error('Failed to load logs:', err);
+  const fetchLogsPage = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await fetchLogs({
+        status: statusFilter || undefined,
+        provider_id: providerFilter || undefined,
+        model: modelFilter || undefined,
+        endpoint: endpointFilter || undefined,
+        limit: 100,
+        signal,
       });
+      if (signal?.aborted) return;
+      setLogs(data);
+      setError(null);
+    } catch (err) {
+      if (signal?.aborted) return;
+      setError(errorMessage(err));
+    }
   }, [statusFilter, providerFilter, modelFilter, endpointFilter]);
 
   const handleRefresh = () => {
+    inFlightRef.current?.abort();
+    const controller = new AbortController();
+    inFlightRef.current = controller;
     setIsLoading(true);
-    void fetchLogsPage().finally(() => setIsLoading(false));
+    void fetchLogsPage(controller.signal).finally(() => {
+      if (inFlightRef.current === controller) inFlightRef.current = null;
+      if (!controller.signal.aborted) setIsLoading(false);
+    });
   };
 
   useEffect(() => {
-    void fetchLogsPage();
+    const controller = new AbortController();
+    // Defer the initial load so lint doesn't flag async state updates as synchronous-in-effect work.
+    const timer = setTimeout(() => { void fetchLogsPage(controller.signal); }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [fetchLogsPage]);
 
-  // Auto-refresh interval
+  // Auto-refresh: self-schedule after each cycle, skip hidden tabs, and abort overlapping work.
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      void fetchLogsPage();
-    }, 4000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const schedule = () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      timer = setTimeout(() => { void tick(); }, 4000);
+    };
+
+    const tick = async () => {
+      timer = null;
+      if (cancelled || document.visibilityState !== 'visible') return;
+      inFlightRef.current?.abort();
+      const controller = new AbortController();
+      inFlightRef.current = controller;
+      await fetchLogsPage(controller.signal);
+      if (inFlightRef.current === controller) inFlightRef.current = null;
+      if (!cancelled) schedule();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        void tick();
+      } else if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const onOnline = () => { if (!cancelled) void tick(); };
+
+    schedule();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+      inFlightRef.current?.abort();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+    };
   }, [autoRefresh, fetchLogsPage]);
 
   return (
@@ -90,6 +144,15 @@ export const LogsTab: React.FC<LogsTabProps> = ({ providers }) => {
           </button>
         </div>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-lg px-4 py-2.5 text-xs font-mono"
+        >
+          Failed to refresh logs: {error}
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800/80 flex flex-wrap gap-4 text-xs font-mono">

@@ -171,9 +171,11 @@ describe('migrations on a first-release database', () => {
     db.close();
   });
 
-  it('preserves every row and value written by the old build', () => {
+  it('preserves every row and value written by the old build, normalizing legacy timestamps', () => {
     // Compare all rows of every pre-existing table column-for-column. ALTER TABLE must neither drop a
-    // row nor rewrite an existing value, including the encrypted key material and old timestamps.
+    // row nor rewrite an existing value, including the encrypted key material. The one intentional
+    // rewrite is legacy TEXT datetime('now') timestamps, which become ISO-8601 Z so retention and
+    // daily-budget window comparisons behave consistently.
     const legacyColumns = Object.fromEntries(
       LEGACY_TABLES.map((table) => [table, columnNames(db, table)]),
     );
@@ -185,7 +187,10 @@ describe('migrations on a first-release database', () => {
 
     for (const table of LEGACY_TABLES) {
       const after = all(db, `SELECT ${legacyColumns[table].join(', ')} FROM ${table} ORDER BY rowid`);
-      expect(after, `rows of ${table}`).toEqual(before[table]);
+      const expected = before[table].map((row) =>
+        table === 'request_logs' ? { ...row, created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/) } : row
+      );
+      expect(after, `rows of ${table}`).toEqual(expected);
     }
   });
 

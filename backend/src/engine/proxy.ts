@@ -473,6 +473,13 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
     let upstream: Response;
     let latencyMs: number;
     let stopTimer: () => void = () => undefined;
+    let probeReserved = false;
+    if (cb.isKeyAvailable(attempt.key.id).isProbe) {
+      if (!cb.beginProbe(attempt.key.id)) {
+        continue;
+      }
+      probeReserved = true;
+    }
 
     try {
       const dispatched = await dispatchAttempt({
@@ -511,6 +518,9 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
           classified.message,
           classified.retryAfterMs
         );
+      } else if (probeReserved) {
+        // Fatal errors bypass breaker accounting; release reserved probe to avoid stranding.
+        cb.releaseProbe(attempt.key.id);
       }
       writeLog({
         attempt,

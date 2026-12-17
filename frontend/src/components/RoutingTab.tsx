@@ -329,8 +329,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
             {/* Pool Name & Strategy */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Pool Name (model):</label>
+                <label htmlFor="pool-name" className="block text-xs font-semibold text-slate-300 mb-1">Pool Name (model):</label>
                 <input
+                  id="pool-name"
                   type="text"
                   value={aliasName}
                   onChange={(e) => setAliasName(e.target.value)}
@@ -343,8 +344,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Routing Strategy:</label>
+                <label htmlFor="pool-strategy" className="block text-xs font-semibold text-slate-300 mb-1">Routing Strategy:</label>
                 <select
+                  id="pool-strategy"
                   value={strategy}
                   onChange={(e) => setStrategy(e.target.value as ModelAlias['strategy'])}
                   className="w-full bg-slate-950 text-white border border-slate-800 rounded-lg px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
@@ -365,8 +367,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
             {/* Description & Endpoint Kind */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Description:</label>
+                <label htmlFor="pool-description" className="block text-xs font-semibold text-slate-300 mb-1">Description:</label>
                 <textarea
+                  id="pool-description"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   rows={2}
@@ -376,8 +379,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Primary Endpoint:</label>
+                <label htmlFor="pool-endpoint" className="block text-xs font-semibold text-slate-300 mb-1">Primary Endpoint:</label>
                 <select
+                  id="pool-endpoint"
                   value={endpointKind}
                   onChange={(e) => setEndpointKind(e.target.value as EndpointKind)}
                   className="w-full bg-slate-950 text-white border border-slate-800 rounded-lg px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
@@ -400,8 +404,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Daily Token Cap (0 = unlimited):</label>
+                  <label htmlFor="pool-daily-token-cap" className="block text-[11px] text-slate-400 mb-1">Daily Token Cap (0 = unlimited):</label>
                   <input
+                    id="pool-daily-token-cap"
                     type="number"
                     value={dailyTokenCap}
                     onChange={(e) => setDailyTokenCap(parseInt(e.target.value, 10) || 0)}
@@ -410,8 +415,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Daily Spend Cap in USD (0 = unlimited):</label>
+                  <label htmlFor="pool-daily-spend-cap" className="block text-[11px] text-slate-400 mb-1">Daily Spend Cap in USD (0 = unlimited):</label>
                   <input
+                    id="pool-daily-spend-cap"
                     type="number"
                     step="0.01"
                     value={dailySpendCap}
@@ -457,8 +463,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
               {searchEnabled && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs mt-3">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Provider:</label>
+                    <label htmlFor="pool-search-provider" className="block text-[11px] text-slate-400 mb-1">Provider:</label>
                     <select
+                      id="pool-search-provider"
                       value={searchProvider}
                       onChange={(e) => setSearchProvider(e.target.value as SearchProviderId)}
                       className="w-full bg-slate-950 text-white border border-slate-800 rounded px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
@@ -469,8 +476,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Results per search:</label>
+                    <label htmlFor="pool-search-max-results" className="block text-[11px] text-slate-400 mb-1">Results per search:</label>
                     <input
+                      id="pool-search-max-results"
                       type="number"
                       min={1}
                       max={10}
@@ -480,8 +488,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Max search rounds:</label>
+                    <label htmlFor="pool-search-max-rounds" className="block text-[11px] text-slate-400 mb-1">Max search rounds:</label>
                     <input
+                      id="pool-search-max-rounds"
                       type="number"
                       min={0}
                       max={5}
@@ -518,8 +527,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Classifier provider (optional):</label>
+                    <label htmlFor="pool-classifier-provider" className="block text-[11px] text-slate-400 mb-1">Classifier provider (optional):</label>
                     <select
+                      id="pool-classifier-provider"
                       value={classifierProviderId}
                       onChange={(e) => setClassifierProviderId(e.target.value)}
                       className="w-full bg-slate-950 text-white border border-slate-800 rounded px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
@@ -531,8 +541,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Classifier model:</label>
+                    <label htmlFor="pool-classifier-model" className="block text-[11px] text-slate-400 mb-1">Classifier model:</label>
                     <input
+                      id="pool-classifier-model"
                       type="text"
                       value={classifierModel}
                       onChange={(e) => setClassifierModel(e.target.value)}
@@ -612,8 +623,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     </div>
 
                     <div className="flex-1 w-full sm:w-auto">
-                      <label className="block text-[10px] text-slate-400 uppercase mb-0.5">Provider</label>
+                      <label htmlFor={`target-provider-${idx}`} className="block text-[10px] text-slate-400 uppercase mb-0.5">Provider</label>
                       <select
+                        id={`target-provider-${idx}`}
                         value={t.provider_id}
                         onChange={(e) => handleUpdateTarget(idx, 'provider_id', e.target.value)}
                         className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200"
@@ -625,8 +637,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     </div>
 
                     <div className="flex-1 w-full sm:w-auto">
-                      <label className="block text-[10px] text-slate-400 uppercase mb-0.5">Upstream Model</label>
+                      <label htmlFor={`target-model-${idx}`} className="block text-[10px] text-slate-400 uppercase mb-0.5">Upstream Model</label>
                       <input
+                        id={`target-model-${idx}`}
                         type="text"
                         value={t.model}
                         onChange={(e) => handleUpdateTarget(idx, 'model', e.target.value)}
@@ -635,8 +648,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     </div>
 
                     <div className="w-20">
-                      <label className="block text-[10px] text-slate-400 uppercase mb-0.5">Weight</label>
+                      <label htmlFor={`target-weight-${idx}`} className="block text-[10px] text-slate-400 uppercase mb-0.5">Weight</label>
                       <input
+                        id={`target-weight-${idx}`}
                         type="number"
                         value={t.weight}
                         onChange={(e) => handleUpdateTarget(idx, 'weight', parseInt(e.target.value, 10) || 1)}
@@ -645,8 +659,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
                     </div>
 
                     <div className="w-20">
-                      <label className="block text-[10px] text-slate-400 uppercase mb-0.5">Priority</label>
+                      <label htmlFor={`target-priority-${idx}`} className="block text-[10px] text-slate-400 uppercase mb-0.5">Priority</label>
                       <input
+                        id={`target-priority-${idx}`}
                         type="number"
                         value={t.priority}
                         onChange={(e) => handleUpdateTarget(idx, 'priority', parseInt(e.target.value, 10) || 1)}
@@ -656,8 +671,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
 
                     {strategy === 'by-ai' && tiers.length > 0 && (
                       <div className="w-28">
-                        <label className="block text-[10px] text-slate-400 uppercase mb-0.5">Tier</label>
+                        <label htmlFor={`target-tier-${idx}`} className="block text-[10px] text-slate-400 uppercase mb-0.5">Tier</label>
                         <select
+                          id={`target-tier-${idx}`}
                           value={t.tier || ''}
                           onChange={(e) => handleUpdateTarget(idx, 'tier', e.target.value || undefined)}
                           className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200"
@@ -698,8 +714,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Hedge Speculative Delay (ms):</label>
+                <label htmlFor="pool-hedged-delay-ms" className="block text-[11px] text-slate-400 mb-1">Hedge Speculative Delay (ms):</label>
                 <input
+                  id="pool-hedged-delay-ms"
                   type="number"
                   value={hedgedDelayMs}
                   disabled={!hedgingEnabled}
@@ -709,8 +726,9 @@ export const RoutingTab: React.FC<RoutingTabProps> = ({ aliases, providers, stat
               </div>
 
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Per-Request Timeout (ms):</label>
+                <label htmlFor="pool-timeout-ms" className="block text-[11px] text-slate-400 mb-1">Per-Request Timeout (ms):</label>
                 <input
+                  id="pool-timeout-ms"
                   type="number"
                   value={timeoutMs}
                   onChange={(e) => setTimeoutMs(parseInt(e.target.value, 10) || 30000)}

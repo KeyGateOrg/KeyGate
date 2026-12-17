@@ -156,8 +156,7 @@ describe('LogsTab', () => {
     expect(screen.getByRole('button', { name: /Paused/ })).toBeInTheDocument();
   });
 
-  it('keeps the last rows when a refresh fails', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('keeps the last rows and surfaces an alert when a refresh fails', async () => {
     const user = userEvent.setup();
     renderLogs();
     await screen.findByText('200 OK');
@@ -165,8 +164,7 @@ describe('LogsTab', () => {
     mockFetchLogs.mockRejectedValueOnce(new Error('offline'));
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
 
-    await waitFor(() => expect(consoleError).toHaveBeenCalled());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to refresh logs: offline');
     expect(screen.getByText('200 OK')).toBeInTheDocument();
-    consoleError.mockRestore();
   });
 });

@@ -255,6 +255,7 @@ export function selectCandidateKeys(providerId: string): {
   const cb = CircuitBreakerManager.getInstance();
 
   const healthy: { key: ApiKeyRecord; score: number; isProbe?: boolean }[] = [];
+  const probeCandidates: { key: ApiKeyRecord; score: number; isProbe: boolean }[] = [];
   let budgetBlocked = 0;
 
   for (const key of keys) {
@@ -268,12 +269,18 @@ export function selectCandidateKeys(providerId: string): {
       const stats = cb.getKeyStats(key.id);
       const successRatio = stats.rolling_success_rate / 100;
       const latencyPenalty = Math.max(stats.latency_p50, 50);
-      healthy.push({ key, score: (successRatio * successRatio * 1000) / latencyPenalty, isProbe: availability.isProbe });
+      const entry = { key, score: (successRatio * successRatio * 1000) / latencyPenalty, isProbe: Boolean(availability.isProbe) };
+      if (availability.isProbe) probeCandidates.push(entry);
+      else healthy.push(entry);
     }
   }
 
   healthy.sort((a, b) => b.score - a.score);
-  return { available: healthy.map((h) => ({ key: h.key, isProbe: h.isProbe })), budgetBlocked };
+  probeCandidates.sort((a, b) => b.score - a.score);
+  // Probe candidates are selected but not reserved here (side-effect-free). The dispatcher
+  // reserves one via beginProbe() and falls back to healthy keys when reservation fails.
+  const ordered = [...healthy, ...probeCandidates];
+  return { available: ordered.map((h) => ({ key: h.key, isProbe: h.isProbe })), budgetBlocked };
 }
 
 // Pool-level daily caps: when a pool is over budget, reject before dispatching upstream.

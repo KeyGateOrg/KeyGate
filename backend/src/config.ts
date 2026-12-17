@@ -84,11 +84,33 @@ const derivedMasterKey = crypto.createHash('sha256').update(rawMasterKey).digest
 
 // DECISION: Master-key rotation needs the old key while rows are re-encrypted. Previous keys
 // are accepted for decryption only; every new write uses the current KEYGATE_MASTER_KEY.
-const previousMasterKeys = (process.env.KEYGATE_MASTER_KEY_PREVIOUS ?? '')
-  .split(',')
-  .map((entry) => entry.trim())
-  .filter((entry) => entry.length >= MIN_SECRET_LENGTH && !looksLikePlaceholder(entry))
-  .map((entry) => crypto.createHash('sha256').update(entry).digest());
+function parsePreviousMasterKeys(raw: string | undefined): Buffer[] {
+  const keys: Buffer[] = [];
+  const seen = new Set<string>();
+  for (const part of (raw ?? '').split(',')) {
+    const entry = part.trim();
+    if (!entry) continue;
+    if (entry.length < MIN_SECRET_LENGTH) {
+      throw new Error(
+        `[KeyGate] KEYGATE_MASTER_KEY_PREVIOUS contains an entry shorter than ${MIN_SECRET_LENGTH} characters. ` +
+          'Remove empty/placeholder values and provide only real previous master keys.'
+      );
+    }
+    if (looksLikePlaceholder(entry)) {
+      throw new Error(
+        '[KeyGate] Placeholder secret detected in KEYGATE_MASTER_KEY_PREVIOUS. ' +
+          'Provide only real previous master keys, or leave the variable unset.'
+      );
+    }
+    const fingerprint = crypto.createHash('sha256').update(entry).digest('hex');
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    keys.push(Buffer.from(fingerprint, 'hex'));
+  }
+  return keys;
+}
+
+const previousMasterKeys = parsePreviousMasterKeys(process.env.KEYGATE_MASTER_KEY_PREVIOUS);
 
 const adminToken = requireSecret('KEYGATE_ADMIN_TOKEN', DEV_FALLBACK_ADMIN_TOKEN, 'management API authentication');
 
@@ -303,7 +325,13 @@ export const CONFIG = {
   },
   circuitBreaker: {
     failureThreshold: parsePositiveInt('CB_FAILURE_THRESHOLD', 3),
-    successRateThreshold: parseNumber('CB_SUCCESS_RATE_THRESHOLD', 0.7),
+    successRateThreshold: (() => {
+      const value = parseNumber('CB_SUCCESS_RATE_THRESHOLD', 0.7);
+      if (!Number.isFinite(value) || value < 0 || value > 1) {
+        throw new Error('[KeyGate] CB_SUCCESS_RATE_THRESHOLD must be a number between 0 and 1.');
+      }
+      return value;
+    })(),
     baseCooldownMs: parsePositiveInt('CB_BASE_COOLDOWN_MS', 5000),
     maxCooldownMs: parsePositiveInt('CB_MAX_COOLDOWN_MS', 300_000),
     quotaCooldownMs: parsePositiveInt('CB_QUOTA_COOLDOWN_MS', 86_400_000), // 24 hours

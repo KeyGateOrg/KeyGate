@@ -111,7 +111,7 @@ describe('HistoryTab', () => {
     await screen.findByText('Hello there');
 
     await user.selectOptions(screen.getByLabelText('Filter chat history by pool'), 'alpha');
-    await waitFor(() => expect(mockFetchHistory).toHaveBeenLastCalledWith('alpha'));
+    await waitFor(() => expect(mockFetchHistory).toHaveBeenLastCalledWith('alpha', 300, expect.objectContaining({ signal: expect.any(AbortSignal) })));
 
     await user.click(screen.getByRole('button', { name: 'Clear Pool' }));
     const dialog = screen.getByRole('dialog', { name: 'Clear pool history?' });

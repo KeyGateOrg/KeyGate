@@ -65,7 +65,21 @@ export function runMigrations(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_chat_history_trace_id ON chat_history(trace_id);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit(created_at);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_created ON admin_audit(actor, created_at);
+    CREATE INDEX IF NOT EXISTS idx_request_logs_trace_id ON request_logs(trace_id);
   `);
+
+  // Normalize mixed timestamp formats (legacy TEXT datetime('now') vs JS ISO strings) so
+  // retention/budget window comparisons behave consistently.
+  for (const table of ['request_logs', 'chat_history', 'admin_audit', 'sticky_routes']) {
+    db.exec(`
+      UPDATE ${table}
+      SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at)
+      WHERE typeof(created_at) = 'text'
+        AND created_at IS NOT NULL
+        AND created_at NOT LIKE '%T%Z'
+        AND created_at GLOB '????-??-?? *'
+    `);
+  }
 
   // Lets the next start tell whether an upgrade is pending, so it can snapshot before migrating.
   db.pragma(`user_version = ${CURRENT_SCHEMA_VERSION}`);

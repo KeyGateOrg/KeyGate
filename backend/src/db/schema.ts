@@ -3,10 +3,6 @@
 // created by older builds gain these columns; fresh databases get them directly here.
 
 export const SCHEMA_SQL = `
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS providers (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -14,8 +10,8 @@ CREATE TABLE IF NOT EXISTS providers (
   preset TEXT DEFAULT 'custom',
   spec_yaml TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS api_keys (
@@ -40,8 +36,8 @@ CREATE TABLE IF NOT EXISTS api_keys (
   disabled_reason TEXT,
   last_error TEXT,
   key_version INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE CASCADE
 );
 
@@ -68,8 +64,8 @@ CREATE TABLE IF NOT EXISTS model_aliases (
   classifier_provider_id TEXT,
   classifier_model TEXT,
   tiers_json TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS gateway_keys (
@@ -83,8 +79,8 @@ CREATE TABLE IF NOT EXISTS gateway_keys (
   tpm_limit INTEGER NOT NULL DEFAULT 0,
   allowed_aliases_json TEXT NOT NULL DEFAULT '["*"]',
   expires_at INTEGER,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 -- Opt-in admin token lifecycle. Env identities are seeded here when
@@ -97,8 +93,8 @@ CREATE TABLE IF NOT EXISTS admin_tokens (
   token_suffix TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
   expires_at INTEGER,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_tokens_actor ON admin_tokens(actor);
@@ -108,7 +104,7 @@ CREATE INDEX IF NOT EXISTS idx_admin_tokens_actor ON admin_tokens(actor);
 CREATE TABLE IF NOT EXISTS admin_identity_seeds (
   actor TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS request_logs (
@@ -132,10 +128,11 @@ CREATE TABLE IF NOT EXISTS request_logs (
   response_snippet TEXT,
   endpoint TEXT NOT NULL DEFAULT 'chat',
   cost REAL NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON request_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_request_logs_trace_id ON request_logs(trace_id);
 CREATE INDEX IF NOT EXISTS idx_request_logs_key_id ON request_logs(key_id);
 CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status);
 CREATE INDEX IF NOT EXISTS idx_request_logs_provider_id ON request_logs(provider_id);
@@ -150,8 +147,8 @@ CREATE TABLE IF NOT EXISTS model_pricing (
   model TEXT NOT NULL DEFAULT '*',
   input_per_mtok REAL NOT NULL DEFAULT 0,
   output_per_mtok REAL NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_model_pricing_lookup ON model_pricing(provider_id, model);
@@ -163,7 +160,7 @@ CREATE TABLE IF NOT EXISTS sticky_routes (
   endpoint TEXT NOT NULL,
   provider_id TEXT NOT NULL,
   key_id TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_sticky_routes_created_at ON sticky_routes(created_at);
@@ -182,7 +179,7 @@ CREATE TABLE IF NOT EXISTS chat_history (
   prompt_tokens INTEGER NOT NULL DEFAULT 0,
   completion_tokens INTEGER NOT NULL DEFAULT 0,
   is_stream INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_history_pool_created ON chat_history(pool_name, created_at);
@@ -201,7 +198,7 @@ CREATE TABLE IF NOT EXISTS admin_audit (
   path TEXT NOT NULL,
   status_code INTEGER NOT NULL,
   client_ip TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit(created_at);

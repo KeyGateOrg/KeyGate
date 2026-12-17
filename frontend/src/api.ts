@@ -178,11 +178,15 @@ export async function quickAddProvider(data: {
   return res.json();
 }
 
-export async function fetchHistory(pool?: string, limit = 300): Promise<ChatHistorySet> {
+export async function fetchHistory(
+  pool?: string,
+  limit = 300,
+  options?: { signal?: AbortSignal }
+): Promise<ChatHistorySet> {
   const params = new URLSearchParams();
   if (pool) params.set('pool', pool);
   params.set('limit', String(limit));
-  const res = await apiFetch(`/api/history?${params.toString()}`);
+  const res = await apiFetch(`/api/history?${params.toString()}`, { signal: options?.signal });
   if (!res.ok) throw new Error('Failed to fetch history');
   return res.json();
 }
@@ -405,7 +409,14 @@ export async function bulkRotateGatewayKeys(
   return res.json();
 }
 
-export async function fetchLogs(filters?: { status?: string; provider_id?: string; model?: string; endpoint?: string; limit?: number }): Promise<RequestLog[]> {
+export async function fetchLogs(filters?: {
+  status?: string;
+  provider_id?: string;
+  model?: string;
+  endpoint?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<RequestLog[]> {
   const params = new URLSearchParams();
   if (filters?.status) params.set('status', filters.status);
   if (filters?.provider_id) params.set('provider_id', filters.provider_id);
@@ -413,7 +424,7 @@ export async function fetchLogs(filters?: { status?: string; provider_id?: strin
   if (filters?.endpoint) params.set('endpoint', filters.endpoint);
   if (filters?.limit) params.set('limit', filters.limit.toString());
 
-  const res = await apiFetch(`/api/logs?${params.toString()}`);
+  const res = await apiFetch(`/api/logs?${params.toString()}`, { signal: filters?.signal });
   if (!res.ok) throw new Error('Failed to fetch logs');
   return res.json();
 }
