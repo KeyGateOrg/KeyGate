@@ -9,7 +9,7 @@
 # Stage 1: Build Frontend
 # Base images are pinned by digest so the same bytes are built regardless of tag drift.
 # Refresh with: docker buildx imagetools inspect node:26-alpine
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS frontend-builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
@@ -17,7 +17,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Build Backend
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS backend-builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS backend-builder
 WORKDIR /app/backend
 # `better-sqlite3` ships no musl/arm64 prebuild, so the build stage needs a toolchain too.
 RUN apk add --no-cache python3 make g++
@@ -28,14 +28,14 @@ RUN npm run build
 
 # Stage 3: Production dependencies only. `better-sqlite3` compiles/downloads its native addon
 # here, so the runner image never needs python/make/g++.
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS backend-deps
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS backend-deps
 WORKDIR /app/backend
 RUN apk add --no-cache python3 make g++
 COPY backend/package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 # Stage 4: Lean production image
-FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runner
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runner
 WORKDIR /app/backend
 
 ENV NODE_ENV=production
